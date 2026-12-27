@@ -1,0 +1,26 @@
+{
+  "name": "@txtbx/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "tsc --noEmit && vp build",
+    "test": "vp test"
+  },
+  "dependencies": {
+    "@openuidev/lang-core": "^1.4.2",
+    "@solidjs/web": "catalog:",
+    "@txtbx/protocol": "workspace:*",
+    "@txtbx/surface-openui": "workspace:*",
+    "openui-solid": "^0.2.0",
+    "solid-js": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

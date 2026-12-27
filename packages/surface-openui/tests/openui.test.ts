@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   capabilityResultToOpenUiToolResult,
+  getOpenUiProgram,
+  OPENUI_PROGRAM_GUIDE,
   openUiEnvelopeToArtifact,
   openUiRequestToInvocation,
 } from "../src/index.ts";
@@ -37,6 +39,16 @@ describe("OpenUI surface adapter", () => {
     });
     expect(invocation.capability).toBe("txtbx.assignments.list");
     expect(invocation.principal.kind).toBe("surface");
+  });
+
+  it("only reads programs at the supported version and recommends Stack for grouping", () => {
+    const artifact = openUiEnvelopeToArtifact(
+      { version: "prototype-1", program: 'root = Stack([Text("hello")])' },
+      { id: "surface", principal: { kind: "system", id: "test" } },
+    );
+    expect(getOpenUiProgram(artifact)).toBe('root = Stack([Text("hello")])');
+    expect(getOpenUiProgram({ ...artifact, version: "future" })).toBeUndefined();
+    expect(OPENUI_PROGRAM_GUIDE).toContain("including other groups");
   });
 
   it("rejects unbound OpenUI tools", () => {

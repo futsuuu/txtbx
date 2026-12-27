@@ -20,6 +20,14 @@ export default defineConfig({
     overrides: [
       { files: ["**/*.svelte", "**/*.svelte.ts", "**/*.svelte.js"], env: { svelte: true } },
       { files: ["**/*.vue"], env: { vue: true } },
+      {
+        files: ["apps/web/**/*.tsx"],
+        rules: {
+          "react/no-unknown-property": "off",
+          "react/immutability": "off",
+          "react-hooks/rules-of-hooks": "off",
+        },
+      },
     ],
   },
   run: {

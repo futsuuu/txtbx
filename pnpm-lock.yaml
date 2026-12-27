@@ -195,9 +195,15 @@ catalogs:
     '@earendil-works/pi-schema':
       specifier: 1.12.0
       version: 1.12.0
+    '@solidjs/web':
+      specifier: ^2.0.0
+      version: 2.0.6
     '@types/node':
       specifier: ^26.6.5
       version: 26.6.12
+    solid-js:
+      specifier: ^2.0.0
+      version: 2.0.6
     typescript:
       specifier: ^7.0.2
       version: 7.1.2
@@ -240,6 +246,46 @@ importers:
         specifier: workspace:*
         version: link:../../packages/surface-openui
     devDependencies:
+      '@earendil-works/chord':
+        specifier: 'catalog:'
+        version: 1.12.0(ws@8.23.4)
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.12.0(@types/node@26.6.12)(@vitest/ui@5.1.2)(typescript@7.1.2)
+
+  apps/web:
+    dependencies:
+      '@openuidev/lang-core':
+        specifier: ^1.4.2
+        version: 1.4.2(zod@4.6.7)
+      '@solidjs/web':
+        specifier: 'catalog:'
+        version: 2.0.6(solid-js@2.0.6)
+      '@txtbx/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@txtbx/surface-openui':
+        specifier: workspace:*
+        version: link:../../packages/surface-openui
+      openui-solid:
+        specifier: ^0.2.0
+        version: 0.2.0(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)(zod@4.6.7)
+      solid-js:
+        specifier: 'catalog:'
+        version: 2.0.6
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@solidjs/vite-plugin':
+        specifier: ^3.0.1
+        version: 3.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(typescript@7.1.2))(solid-js@2.0.6)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
@@ -302,6 +348,9 @@ importers:
       '@txtbx/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@txtbx/surface-openui':
+        specifier: workspace:*
+        version: link:../surface-openui
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -333,6 +382,10 @@ importers:
         version: 1.12.0(@types/node@26.6.12)(@vitest/ui@5.1.2)(typescript@7.1.2)
 
 packages:
+
+  '@ampproject/remapping@2.3.0':
+    resolution: {integrity: sha512-30iZtAPgz+LTIYoeivqYo853f02jBYSd5uGnGpkFV0M3xOt9aN73erkgYAmZU43x4VfqcnLxW9Kpg3R5LC4YYw==}
+    engines: {node: '>=6.0.0'}
 
   '@anthropic-ai/sdk@0.129.0':
     resolution: {integrity: sha512-MH7LB20kNpGLUpPTe2OG5XvL/KhX8HUO9XyBaFjgFk6TLS4Xjt0VPIuMKywe7POKKPslX+QxSlVok9e+8kG5Nw==}
@@ -493,6 +546,15 @@ packages:
     resolution: {integrity: sha512-URzs3Soo/BSWxmqT4A+TsrLGwnI7IzD6PQaNinovlsdeHbtrWq904gLtaEQkhqG1z0QSpBTa0lPUfuFhFjPEFw==}
     engines: {node: '>=22.19.0'}
 
+  '@emnapi/core@1.11.3':
+    resolution: {integrity: sha512-zLpS5asjEb7lq8jYLq37N6XKaE41DIexlY1rF/z4/tIl3wo13Sqm28fRyfIsKZD+NZ8mM5RoKkpW/rBcuoSZSg==}
+
+  '@emnapi/runtime@1.11.3':
+    resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
+
+  '@emnapi/wasi-threads@1.2.3':
+    resolution: {integrity: sha512-ELEBe8PsLvvJ6QMr0zLt8ffvOHW/dc1m3CEzNMg7aJUv3bMaoDtw2TXyDAwkYBuroxxuHEwhRTLJSe5sya547g==}
+
   '@google/genai@3.6.1':
     resolution: {integrity: sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg==}
     engines: {node: '>=22.0.0'}
@@ -501,6 +563,9 @@ packages:
     peerDependenciesMeta:
       '@modelcontextprotocol/sdk':
         optional: true
+
+  '@jridgewell/gen-mapping@0.3.13':
+    resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
 
   '@jridgewell/resolve-uri@3.1.3':
     resolution: {integrity: sha512-lhTtjtoEArWBjismtfS761S9Hlyn+nIZqOZVYoZ1Xn82PMNMVnk+jj/NhC4fAXGTs7ydONcJiR5vyQBTMDu27g==}
@@ -511,6 +576,13 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
+  '@napi-rs/wasm-runtime@1.3.1':
+    resolution: {integrity: sha512-HwDMQm8QfcE7bkg1ufyYB6N+cQ6weleHcU7WDwqviUmO5NLdxQCVd+TSXuLuor5moiGiH74mYsJUNhyI21wjzQ==}
+    engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
+    peerDependencies:
+      '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6 || 2.0.0-rc.1
+      '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6 || 2.0.0-rc.1
 
   '@nkzw/eslint-plugin@3.0.0':
     resolution: {integrity: sha512-J6Ms/OzUxx7BNBggCKOqFWbESgAJYjvXvekCjjpxVJA2fBv5xOsC5P+2WDYqQUMCvDOU3GxBgG/jrmbqf+/wQA==}
@@ -535,6 +607,15 @@ packages:
       tsrs:
         optional: true
       vite-plus:
+        optional: true
+
+  '@openuidev/lang-core@1.4.2':
+    resolution: {integrity: sha512-UJIh3wyQoa1Z0uT5VjB4uzY0EYc1AglJquTKOUIsFb12V3wL8xOroRDsq6f4yzfjYbJ2HqFdg5VbchnAvGGoJw==}
+    peerDependencies:
+      '@modelcontextprotocol/sdk': '>=1.0.0'
+      zod: ^3.25.0 || ^4.0.0
+    peerDependenciesMeta:
+      '@modelcontextprotocol/sdk':
         optional: true
 
   '@oxc-project/runtime@0.163.0':
@@ -853,6 +934,71 @@ packages:
     resolution: {integrity: sha512-4zXqqxCPZFUQ5ByaqaCrMCiaKo2aJ7df05sVEy+hdWMtDzNXIkPoy8S0ZpgYZSrBAii/3YtLAAkfq92lNeEd0g==}
     engines: {node: '>=18.0.0'}
 
+  '@solidjs/compiler-darwin-arm64@2.0.5':
+    resolution: {integrity: sha512-tLgxHCOfuNcRqbxKyEKIlzKz5hHQajt3zhmQwgV+i4tMSYS/ZrYvToqn3lXC1NUy6jiXZnZeNvwr1b3MJ7Bokw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@solidjs/compiler-darwin-x64@2.0.5':
+    resolution: {integrity: sha512-soGqg/6gBBlrJyu6E95RFPANth7j//sUZQJV5i/3GtRnecQVOLEd3BkcOrsLkoozrnPZPxBiU90vG7nwwvnIbA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@solidjs/compiler-linux-arm64-gnu@2.0.5':
+    resolution: {integrity: sha512-RD0mn/s7sZUiIr2eCTVlAlXsbtaWPQABimjMNiDvoATF1gAaTCKlIqyO8V8/6pwcGQID5hgL0gvOyIDuXXAErA==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@solidjs/compiler-linux-x64-gnu@2.0.5':
+    resolution: {integrity: sha512-qYiN1Vjh0HErPfRM/IvGoklM1sXTqc5F+s2d1sl97lKmc3K2osf2qiICRK3p6g89sMVRefmvqGnNUobJwHLVjg==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@solidjs/compiler-wasm32-wasi@2.0.5':
+    resolution: {integrity: sha512-JR4gRqR2b+QMRcunp3rPCJOyBumvroxscZFt4z6+GmzoHcpLX8bbNGwdOQcIxxL8XlNkrqIYuSCx/BIFEDBqnA==}
+    engines: {node: '>=14.0.0'}
+
+  '@solidjs/compiler-win32-x64-msvc@2.0.5':
+    resolution: {integrity: sha512-E4YFGvCf62gy2l9N918RKFbOZKxIFU567gByGzNn5cxbj1trASiQXB7m6QL9LMhbO2rBANrTCvwi+FUTzfawOw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@solidjs/compiler@2.0.5':
+    resolution: {integrity: sha512-3fyppdY+E54FPUpAV/b+q/PN/EVrGjoUtfkpd09lAwPQsAiw+oxRwd/fgwAocVq6YH3Mc6YXskXCN7Q1tgu2Pg==}
+
+  '@solidjs/signals@2.0.6':
+    resolution: {integrity: sha512-AY8ZIcCPLAuS0MBX0QhDUtZmrah6rvfqIoUYoepDhugQG2IcCJ/qLpmwl+6uilF9K6Rn4ZT1OMqtq1ucgqJ2Dg==}
+    engines: {node: '>=22.12.0'}
+
+  '@solidjs/vite-plugin@3.0.1':
+    resolution: {integrity: sha512-dyRU4LJXhzEEgtF32AtUdjqaUuMVYTVLQvhYlT6HcYBvf10yIVmKgW9cg42b5YDxkl6BgAJ9o0OjUnAy3qKb9A==}
+    engines: {node: '>=22.12.0'}
+    peerDependencies:
+      '@babel/core': ^7.23.3 || ^8.0.0
+      '@solidjs/babel-plugin': ^2.0.0
+      '@solidjs/start-devtools': ^1.0.0-next.2
+      '@solidjs/web': ^2.0.0
+      '@testing-library/jest-dom': ^5.16.6 || ^5.17.0 || ^6.0.0 || ^7.0.0
+      solid-js: ^2.0.0
+      vite: ^8.0.0 || ^9.0.0
+    peerDependenciesMeta:
+      '@babel/core':
+        optional: true
+      '@solidjs/babel-plugin':
+        optional: true
+      '@solidjs/start-devtools':
+        optional: true
+      '@testing-library/jest-dom':
+        optional: true
+
+  '@solidjs/web@2.0.6':
+    resolution: {integrity: sha512-UqhMQIU38ErYq4hGEVnGNzXCkr0I3uOJ4lSEtg2nnd4U9Zi7KkBoxrSZi38AZ1SlZSEKzrbCNcNqAF9BkeDPYQ==}
+    engines: {node: '>=22.12.0'}
+    peerDependencies:
+      solid-js: ^2.0.6
+
   '@testing-library/dom@10.4.2':
     resolution: {integrity: sha512-yzr2S9HyAIdhz2/6qHgbs665Q7PKVcDF05vsOlHPxG1mo36gKVesdYVeDLnXgfjJ03CrKRk08knc6+E/9m8v2Q==}
     engines: {node: '>=18'}
@@ -914,6 +1060,9 @@ packages:
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [win32]
+
+  '@tybys/wasm-util@0.11.3':
+    resolution: {integrity: sha512-XH2aTATkLWMdOSvCl33Ntplqo75WQThGtsY1Qo7Fw7tMVh4HimC06fVYlZnErRZbBUNvmK5caxo3CZJxyHTsiQ==}
 
   '@types/aria-query@5.0.4':
     resolution: {integrity: sha512-rfT93uj5s0PRL7EzccGMs3brplhcrghnDoV26NqKhCAS1hVo+WdNsPvE/yb6ilfr5hi2MEk6d5EWJTKdxg8jVw==}
@@ -1287,6 +1436,9 @@ packages:
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
+  csstype@3.2.4:
+    resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
+
   data-uri-to-buffer@4.0.1:
     resolution: {integrity: sha512-0R9ikRb668HB7QDxT1vkpuUBtqc53YyAwMwGeUFKRojY/NWKvdZ+9UYtRfGmhqNbRkTSVpMbmyhXipFFv2cb/A==}
     engines: {node: '>= 12'}
@@ -1391,6 +1543,10 @@ packages:
     resolution: {integrity: sha512-ag87y7cJJ9/3+GxFr8Oy4O5faDsGRGnBGsJj/YjOSsSx/5eadKLYTMPlzuR6obgoCDDm0abAAZitXXQkMOPSpA==}
     engines: {node: '>= 20'}
 
+  is-what@4.1.16:
+    resolution: {integrity: sha512-ZhMwEosbFJkA0YhFnNDgTM4ZxDRsS6HqTo7qsZM08fehyRYIYa0yHu5R6mgo1n/8MgaPBXiPimPD77baVFYg+A==}
+    engines: {node: '>=12.13'}
+
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
@@ -1488,8 +1644,15 @@ packages:
     resolution: {integrity: sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ==}
     hasBin: true
 
+  magic-string@0.30.21:
+    resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
+
   magic-string@1.5.3:
     resolution: {integrity: sha512-0sEF9Kk18C0lziFk/Dkn8b3q4pCSNp19gNJeWY1FfjMFAjIgq/PgGCq9qzwoTRSVNRkR+lNG0lM7wnsncgmB1w==}
+
+  merge-anything@5.1.7:
+    resolution: {integrity: sha512-eRtbOb1N5iyH0tkQDAoQ4Ipsp/5qSR79Dzrz8hEPxRX10RWWR/iQXdoKmBSRCThY1Fh5EhISDtpSc93fpxUniQ==}
+    engines: {node: '>=12.13'}
 
   mrmime@2.0.1:
     resolution: {integrity: sha512-Y3wQdFg2Va6etvQ5I82yUhGdsKrcYox6p7FfL1LbK2J4V01F9TGlepTIhnK24t7koZibmg82KGglhA1XK5IsLQ==}
@@ -1548,6 +1711,13 @@ packages:
         optional: true
       zod:
         optional: true
+
+  openui-solid@0.2.0:
+    resolution: {integrity: sha512-Z4ZtBIpi6WworhrgDp/w+wdb1WpKQqWeXo7iCEX6DWtPeHwRJHjEIKdc0K0GdyNPdi3tWErQG2JTcy1LJCbxiw==}
+    peerDependencies:
+      '@solidjs/web': ^2.0.0
+      solid-js: ^2.0.0
+      zod: ^3.25.0 || ^4.0.0
 
   oxfmt@0.84.0:
     resolution: {integrity: sha512-KqySqB7PaApbMHyfqV2b1k44MkNYgRB6SxHdA/kTFvZoe5a+5rMEy9ctAi6F9xPeNfMd8ZYqNwBj8LloSn1eww==}
@@ -1633,9 +1803,23 @@ packages:
   safe-buffer@5.2.1:
     resolution: {integrity: sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ==}
 
+  seroval-plugins@1.9.3:
+    resolution: {integrity: sha512-zr3+HpbOASgyJNts3LSbLfTO0N7SHYrvy9CKar/XHV1ZcSarGZXy6BPXW9MN54gJImQxiDTQPU9sVIeZhiV+Bw==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      seroval: ^1.8.0
+
+  seroval@1.9.10:
+    resolution: {integrity: sha512-eyYig7R5TMxZ8d5Pw21kng130is/oZngSc83Rq4I4FILYS+LmHZG/aEQQ8wRdJuPvi3r7HfmOm8DxFFg8Ac4RQ==}
+    engines: {node: '>=20'}
+
   sirv@3.0.2:
     resolution: {integrity: sha512-2wcC/oGxHis/BoHkkPwldgiPSYcpZK3JU28WoMVv55yHJgcZ8rlXvuG9iZggz+sU1d4bRgIGASwyWqjxu3FM0g==}
     engines: {node: '>=18'}
+
+  solid-js@2.0.6:
+    resolution: {integrity: sha512-DhF2/EuNONgW5WLzfqnNC6mdCD5ubSjBZjnj1SW5/8U+B+pPRL6jg6pv82uJHRjtyOT05otgF1vzai9SHk6Lxg==}
+    engines: {node: '>=22.12.0'}
 
   source-map-js@1.3.0:
     resolution: {integrity: sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==}
@@ -1704,6 +1888,14 @@ packages:
       '@vitest/browser-webdriverio':
         optional: true
       playwright:
+        optional: true
+
+  vitefu@1.1.4:
+    resolution: {integrity: sha512-qbEIDswfXH3x3IYRMScl/bf1AVW0dn7Z8qkr7g7nohkusfuC7tcFa7t5EoTOz60AunosLM9sDrDjHxsX+Up+CQ==}
+    peerDependencies:
+      vite: ^3.0.0 || ^4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
+    peerDependenciesMeta:
+      vite:
         optional: true
 
   vitest@5.1.2:
@@ -1781,6 +1973,11 @@ packages:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
 snapshots:
+
+  '@ampproject/remapping@2.3.0':
+    dependencies:
+      '@jridgewell/gen-mapping': 0.3.13
+      '@jridgewell/trace-mapping': 0.3.31
 
   '@anthropic-ai/sdk@0.129.0(zod@4.6.7)':
     dependencies:
@@ -2062,6 +2259,22 @@ snapshots:
 
   '@earendil-works/pi-telemetry@1.12.0': {}
 
+  '@emnapi/core@1.11.3':
+    dependencies:
+      '@emnapi/wasi-threads': 1.2.3
+      tslib: 2.9.1
+    optional: true
+
+  '@emnapi/runtime@1.11.3':
+    dependencies:
+      tslib: 2.9.1
+    optional: true
+
+  '@emnapi/wasi-threads@1.2.3':
+    dependencies:
+      tslib: 2.9.1
+    optional: true
+
   '@google/genai@3.6.1':
     dependencies:
       google-auth-library: 10.9.1
@@ -2073,6 +2286,11 @@ snapshots:
       - supports-color
       - utf-8-validate
 
+  '@jridgewell/gen-mapping@0.3.13':
+    dependencies:
+      '@jridgewell/sourcemap-codec': 1.6.0
+      '@jridgewell/trace-mapping': 0.3.31
+
   '@jridgewell/resolve-uri@3.1.3': {}
 
   '@jridgewell/sourcemap-codec@1.6.0': {}
@@ -2081,6 +2299,13 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  '@napi-rs/wasm-runtime@1.3.1(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)':
+    dependencies:
+      '@emnapi/core': 1.11.3
+      '@emnapi/runtime': 1.11.3
+      '@tybys/wasm-util': 0.11.3
+    optional: true
 
   '@nkzw/eslint-plugin@3.0.0': {}
 
@@ -2094,6 +2319,10 @@ snapshots:
       vite-plus: 1.12.0(@types/node@26.6.12)(@vitest/ui@5.1.2)(typescript@7.1.2)
     transitivePeerDependencies:
       - eslint
+
+  '@openuidev/lang-core@1.4.2(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
 
   '@oxc-project/runtime@0.163.0': {}
 
@@ -2278,6 +2507,57 @@ snapshots:
     dependencies:
       tslib: 2.9.1
 
+  '@solidjs/compiler-darwin-arm64@2.0.5':
+    optional: true
+
+  '@solidjs/compiler-darwin-x64@2.0.5':
+    optional: true
+
+  '@solidjs/compiler-linux-arm64-gnu@2.0.5':
+    optional: true
+
+  '@solidjs/compiler-linux-x64-gnu@2.0.5':
+    optional: true
+
+  '@solidjs/compiler-wasm32-wasi@2.0.5':
+    dependencies:
+      '@emnapi/core': 1.11.3
+      '@emnapi/runtime': 1.11.3
+      '@napi-rs/wasm-runtime': 1.3.1(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)
+    optional: true
+
+  '@solidjs/compiler-win32-x64-msvc@2.0.5':
+    optional: true
+
+  '@solidjs/compiler@2.0.5':
+    optionalDependencies:
+      '@solidjs/compiler-darwin-arm64': 2.0.5
+      '@solidjs/compiler-darwin-x64': 2.0.5
+      '@solidjs/compiler-linux-arm64-gnu': 2.0.5
+      '@solidjs/compiler-linux-x64-gnu': 2.0.5
+      '@solidjs/compiler-wasm32-wasi': 2.0.5
+      '@solidjs/compiler-win32-x64-msvc': 2.0.5
+
+  '@solidjs/signals@2.0.6': {}
+
+  '@solidjs/vite-plugin@3.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(typescript@7.1.2))(solid-js@2.0.6)':
+    dependencies:
+      '@ampproject/remapping': 2.3.0
+      '@solidjs/compiler': 2.0.5
+      '@solidjs/web': 2.0.6(solid-js@2.0.6)
+      magic-string: 0.30.21
+      merge-anything: 5.1.7
+      solid-js: 2.0.6
+      vite: '@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(typescript@7.1.2)'
+      vitefu: 1.1.4(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(typescript@7.1.2))
+
+  '@solidjs/web@2.0.6(solid-js@2.0.6)':
+    dependencies:
+      csstype: 3.2.4
+      seroval: 1.9.10
+      seroval-plugins: 1.9.3(seroval@1.9.10)
+      solid-js: 2.0.6
+
   '@testing-library/dom@10.4.2':
     dependencies:
       '@babel/code-frame': 7.29.20
@@ -2315,6 +2595,9 @@ snapshots:
     optional: true
 
   '@tsrs/win32-x64@7.1.0':
+    optional: true
+
+  '@tybys/wasm-util@0.11.3':
     optional: true
 
   '@types/aria-query@5.0.4': {}
@@ -2556,6 +2839,8 @@ snapshots:
 
   convert-source-map@2.0.0: {}
 
+  csstype@3.2.4: {}
+
   data-uri-to-buffer@4.0.1: {}
 
   debug@4.4.3:
@@ -2660,6 +2945,8 @@ snapshots:
       - kerberos
       - supports-color
 
+  is-what@4.1.16: {}
+
   js-tokens@4.0.0: {}
 
   json-bigint@1.0.0:
@@ -2735,9 +3022,17 @@ snapshots:
 
   lz-string@1.5.0: {}
 
+  magic-string@0.30.21:
+    dependencies:
+      '@jridgewell/sourcemap-codec': 1.6.0
+
   magic-string@1.5.3:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  merge-anything@5.1.7:
+    dependencies:
+      is-what: 4.1.16
 
   mrmime@2.0.1: {}
 
@@ -2765,6 +3060,15 @@ snapshots:
       google-auth-library: 10.9.1
       ws: 8.23.4
       zod: 4.6.7
+
+  openui-solid@0.2.0(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)(zod@4.6.7):
+    dependencies:
+      '@openuidev/lang-core': 1.4.2(zod@4.6.7)
+      '@solidjs/web': 2.0.6(solid-js@2.0.6)
+      solid-js: 2.0.6
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@modelcontextprotocol/sdk'
 
   oxfmt@0.84.0(vite-plus@1.12.0(@types/node@26.6.12)(@vitest/ui@5.1.2)(typescript@7.1.2)):
     dependencies:
@@ -2865,11 +3169,23 @@ snapshots:
 
   safe-buffer@5.2.1: {}
 
+  seroval-plugins@1.9.3(seroval@1.9.10):
+    dependencies:
+      seroval: 1.9.10
+
+  seroval@1.9.10: {}
+
   sirv@3.0.2:
     dependencies:
       '@polka/url': 1.0.0-next.29
       mrmime: 2.0.1
       totalist: 3.0.1
+
+  solid-js@2.0.6:
+    dependencies:
+      '@solidjs/signals': 2.0.6
+      seroval: 1.9.10
+      seroval-plugins: 1.9.3(seroval@1.9.10)
 
   source-map-js@1.3.0: {}
 
@@ -2994,6 +3310,10 @@ snapshots:
       - utf-8-validate
       - vue-tsc
       - yaml
+
+  vitefu@1.1.4(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(typescript@7.1.2)):
+    optionalDependencies:
+      vite: '@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(typescript@7.1.2)'
 
   vitest@5.1.2(@types/node@26.6.12)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(typescript@7.1.2)):
     dependencies:

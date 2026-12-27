@@ -14,6 +14,7 @@ import {
 } from "@txtbx/core";
 import { TOOL_CAPABILITIES } from "@txtbx/protocol";
 import type { CapabilityPolicy, ModelRef, SurfaceArtifact, WorkerReport } from "@txtbx/protocol";
+import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
 import { AssignmentDoc, LedgerDoc } from "./documents.ts";
 import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
@@ -94,7 +95,8 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
   const publishSurface = defineTool({
     name: PUBLISH_SURFACE_TOOL,
     description:
-      "Publish a durable, versioned surface artifact for a future UI. The payload is opaque to txtbx; capability bindings name what the surface may later request through the host gateway.",
+      "Publish a durable UI surface. Capability bindings name what it may request through the host gateway.\n" +
+      OPENUI_PROGRAM_GUIDE,
     parameters: obj({
       format: str({ description: "Surface format, for example openui." }),
       version: str({ description: "Format or program version." }),

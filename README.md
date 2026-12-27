@@ -17,8 +17,14 @@ vp run ready
 vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Inspect this workspace"
 vp run txtbx -- inspect --fake --cwd /tmp/txtbx-demo
 
-# shared runtime (start in one terminal, use from another)
+# shared runtime (start the daemon in one terminal)
 vp run txtbx -- daemon --fake --cwd /tmp/txtbx-daemon
+
+# in another terminal (load the Vite+ env again), start the web UI
+vp run web
+# open the loopback URL printed by Vite; /api is proxied to 127.0.0.1:7337
+
+# or use the CLI as a client
 vp run txtbx -- run --daemon-url http://127.0.0.1:7337 "Inspect this workspace"
 TXTBX_DAEMON_URL=http://127.0.0.1:7337 vp run txtbx -- inspect
 # watch the timeline and live text (Ctrl-C to disconnect)
@@ -35,10 +41,26 @@ State defaults to `<cwd>/.txtbx/state.sqlite` (`--db` to change).
 resume pending work. `--read-only` grants workers only `read`, confined to
 the txtbx root; it is not a sandbox.
 
+## Browser smoke test
+
+With Chromium available and ports 7337 and 5179 free, run from the repo root
+(after building the workspace with `vp run ready`):
+
+```bash
+CHROME_BIN=chromium node apps/web/tests/browser-smoke.mjs
+```
+
+The test starts Vite and a fake daemon; it needs no credentials.
+
 ## Daemon API
 
 - `GET /health`, `GET /snapshot` — liveness and current state.
-- `POST /run`, `POST /invoke` — submit a prompt or invoke a bound surface tool.
+- `POST /run` — submit a prompt. Retrying with the same `requestId` and
+  exact prompt reuses the original run, even after restart. If a legacy
+  queued run was aborted before its prompt reached the transcript, the
+  original text is unavailable: retries return `409` with code
+  `legacy_prompt_unavailable` and do not bind the supplied text to that ID.
+- `POST /invoke` — invoke a bound surface tool.
 - `POST /abort` — stop the current run and its workers. No request body is
   needed; returns `200` with `{"status":"aborted"}` or `{"status":"idle"}`.
   CLI: `txtbx abort --daemon-url http://127.0.0.1:7337`.
@@ -52,5 +74,6 @@ the txtbx root; it is not a sandbox.
 - `@txtbx/runtime-pi` — Pi Durable adapter and surface gateway.
 - `@txtbx/surface-openui` — OpenUI envelope and Query/Mutation translation.
 - `@txtbx/cli` — composition root.
+- `@txtbx/web` — Solid timeline and OpenUI surface renderer.
 
 Seam design and known limits: [docs/architecture.md](docs/architecture.md).

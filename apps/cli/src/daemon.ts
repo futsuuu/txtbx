@@ -12,6 +12,7 @@ import type {
   HealthResponse,
   JsonObject,
   PartialText,
+  RunState,
   TextClear,
   TextDelta,
   TimelineCursor,
@@ -23,7 +24,11 @@ import type {
   WorkerTimelineItem,
   WorkerTimelineSnapshot,
 } from "@txtbx/protocol";
-import { SurfaceToolLookupError } from "@txtbx/runtime-pi";
+import {
+  LegacyRunPromptUnavailableError,
+  RunRequestConflictError,
+  SurfaceToolLookupError,
+} from "@txtbx/runtime-pi";
 import type { ApprovalAction, TimelineLog, TxtbxRuntime } from "@txtbx/runtime-pi";
 
 export const DEFAULT_DAEMON_HOST = "127.0.0.1";
@@ -44,6 +49,8 @@ type EventData = {
   timeline: TimelineEvent | WorkerTimelineEvent;
   "text.clear": TextClear;
   "text.delta": TextDelta;
+  "run.state": RunState;
+  ready: TimelineCursor;
 };
 
 export async function startDaemon(
@@ -109,6 +116,7 @@ export async function startDaemon(
     try {
       let body: unknown;
       if (mutation !== undefined) {
+        checkWriteOrigin(request);
         body = await handleMutation(runtime, request, mutation);
       } else if (request.method === "GET" && path === "/health") {
         body = { ok: true } satisfies HealthResponse;
@@ -139,9 +147,17 @@ export async function startDaemon(
       json = JSON.stringify(body);
     } catch (error) {
       let message: string;
+      let code: ErrorResponse["code"];
       if (error instanceof HttpError) {
         status = error.status;
         message = error.message;
+      } else if (error instanceof RunRequestConflictError) {
+        status = 409;
+        message = error.message;
+      } else if (error instanceof LegacyRunPromptUnavailableError) {
+        status = 409;
+        message = error.message;
+        code = "legacy_prompt_unavailable";
       } else if (error instanceof SurfaceToolLookupError) {
         status = error.target === "surface" ? 404 : 400;
         message = error.message;
@@ -150,7 +166,10 @@ export async function startDaemon(
         status = 500;
         message = "internal daemon error";
       }
-      json = JSON.stringify({ error: message } satisfies ErrorResponse);
+      json = JSON.stringify({
+        error: message,
+        ...(code === undefined ? {} : { code }),
+      } satisfies ErrorResponse);
     }
 
     if (!response.destroyed) {
@@ -194,8 +213,10 @@ export async function startDaemon(
     let cursor: TimelineCursor | undefined;
     let log: EventLog;
     let sentPartial: PartialText | null = null;
+    let sentRunState: RunState | undefined;
     let pending = false;
     let pumping = false;
+    let ready = false;
     // Own the socket before worker lookup or subscription can yield to shutdown.
     streams.add(response);
     response.once("close", cleanup);
@@ -280,9 +301,19 @@ export async function startDaemon(
           // A short batch is not a fence: commits can land during reads or writes.
           // Sample live text only after an empty read with no intervening notification.
           if (events.length === 0 && !pending && !response.destroyed) {
-            await sendPartial();
+            if (encodedAssignmentId === undefined) {
+              await sendRunState();
+            }
             if (!pending) {
-              return;
+              await sendPartial();
+              if (!pending && !ready) {
+                // A client has to validate the initial replay, not just open the socket.
+                ready = true;
+                await write(eventFrame("ready", after));
+              }
+              if (!pending) {
+                return;
+              }
             }
           }
         }
@@ -294,6 +325,14 @@ export async function startDaemon(
       } finally {
         cursor = after;
         pumping = false;
+      }
+    }
+
+    async function sendRunState() {
+      const next = await runtime.runState();
+      if (next.active !== sentRunState?.active || next.queued !== sentRunState.queued) {
+        sentRunState = next;
+        await write(eventFrame("run.state", next));
       }
     }
 
@@ -374,7 +413,7 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
         throw new HttpError(400, "invoke requires a surfaceId, tool, and optional args object");
       }
       const { surfaceId, tool, args } = parsed.data;
-      return runtime.invokeSurfaceTool(surfaceId, tool, args);
+      return runtime.invokeSurfaceTool(surfaceId, tool, args, parsed.data);
     }
     case "approve":
     case "reject": {
@@ -391,7 +430,28 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
   }
 }
 
+function checkWriteOrigin(request: IncomingMessage): void {
+  const { origin, host, "sec-fetch-site": site } = request.headers;
+  // Vite preserves the browser-facing Host. Only trust same-origin HTTP on
+  // loopback names, not arbitrary Host values (including DNS rebinding names).
+  if (
+    (site !== undefined && site !== "same-origin") ||
+    (origin !== undefined &&
+      (host === undefined ||
+        !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host) ||
+        origin !== `http://${host}`))
+  ) {
+    request.resume();
+    throw new HttpError(403, "untrusted write origin");
+  }
+}
+
 async function readJsonObject(request: IncomingMessage): Promise<JsonObject> {
+  const mediaType = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json") {
+    request.resume();
+    throw new HttpError(415, "request body requires application/json");
+  }
   const chunks: Array<Buffer> = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {

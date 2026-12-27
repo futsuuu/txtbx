@@ -1,0 +1,55 @@
+body {
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+  margin: 1.5rem;
+}
+
+main {
+  margin-inline: auto;
+  max-width: 48rem;
+}
+
+button,
+textarea,
+input {
+  font: inherit;
+}
+
+textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+}
+
+.timeline {
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+}
+
+.plain {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.actions,
+.stack {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.stack {
+  align-items: start;
+  flex-direction: column;
+}
+
+.actions {
+  margin-block-start: 0.5rem;
+}
+
+.surface {
+  border: 1px solid currentColor;
+  padding: 0.75rem;
+}

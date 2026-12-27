@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
 import type { Models } from "@earendil-works/pi-ai";
@@ -7,8 +8,10 @@ import {
   AssistantEntry,
   createRegistry,
   Harness,
+  InboxDoc,
   LiveDoc,
   MemoryStorage,
+  UserEntry,
 } from "@earendil-works/pi-durable";
 import type {
   Conversation,
@@ -16,6 +19,8 @@ import type {
   Harness as PiHarness,
   Report,
   Storage,
+  SubmissionRecord,
+  Tx,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
@@ -28,15 +33,18 @@ import {
 import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type {
   ApprovalRecord,
-  CapabilityDecision,
   CapabilityInvocation,
   CapabilityPolicy,
   CapabilityResult,
   JsonObject,
+  JsonValue,
   ModelRef,
   Principal,
+  RunState,
   SurfaceArtifact,
   SurfaceArtifactInput,
+  SurfaceCapabilityBinding,
+  SurfaceEffect,
   ThinkingLevel,
   TimelineItem,
   TxtbxAbortResult,
@@ -45,7 +53,7 @@ import type {
   TxtbxRunResult,
   WorkerTimelineItem,
 } from "@txtbx/protocol";
-import { AbortProjectionDoc, AssignmentDoc, LedgerDoc } from "./documents.ts";
+import { AbortProjectionDoc, AssignmentDoc, LedgerDoc, RunRequestsDoc } from "./documents.ts";
 import {
   createCapabilityGuardExtension,
   createCoordinatorExtension,
@@ -86,6 +94,18 @@ export type ApprovalResolution =
   | { readonly status: "resolved"; readonly approval: ApprovalRecord }
   | { readonly status: "not_found" | "already_resolved" };
 
+export class RunRequestConflictError extends Error {
+  constructor() {
+    super("requestId already used with a different prompt");
+  }
+}
+
+export class LegacyRunPromptUnavailableError extends Error {
+  constructor() {
+    super("original prompt unavailable for legacy requestId");
+  }
+}
+
 export class SurfaceToolLookupError extends Error {
   readonly target: "surface" | "tool";
 
@@ -104,6 +124,7 @@ export interface TxtbxRuntime {
   ): Promise<TimelineLog<WorkerTimelineItem, { assignmentId: string }> | undefined>;
   run(prompt: string, options?: { readonly requestId?: string }): Promise<TxtbxRunResult>;
   abort(): Promise<TxtbxAbortResult>;
+  runState(): Promise<RunState>;
   inspect(): Promise<TxtbxInspection>;
   publishSurface(input: SurfaceArtifactInput, principal?: Principal): Promise<SurfaceArtifact>;
   invokeSurfaceCapability(invocation: CapabilityInvocation): Promise<CapabilityResult>;
@@ -111,6 +132,7 @@ export interface TxtbxRuntime {
     surfaceId: string,
     toolName: string,
     args?: JsonObject,
+    options?: { readonly effect?: SurfaceEffect; readonly passive?: boolean },
   ): Promise<CapabilityResult>;
   resolveApproval(id: string, action: ApprovalAction): Promise<ApprovalResolution>;
   close(): Promise<void>;
@@ -267,8 +289,16 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   async function invoke(
     invocation: CapabilityInvocation,
     ledger: TxtbxLedger,
+    {
+      binding = resolveSurfaceBinding(invocation, ledger),
+      passive = false,
+      coalescePending = false,
+    } = {},
   ): Promise<CapabilityResult> {
-    const decision = decideSurfaceInvocation(invocation, ledger, policy);
+    const decision = decideCapability(invocation, {
+      policy,
+      ...(binding === undefined ? {} : { surfaceBinding: binding }),
+    });
     const approval: ApprovalRecord | undefined =
       decision.kind === "approval_required"
         ? {
@@ -281,18 +311,32 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         : undefined;
     const result: CapabilityResult =
       approval !== undefined
-        ? {
-            status: "approval_required",
-            invocationId: invocation.id,
-            message: decision.reason,
-            approvalId: approval.id,
-          }
+        ? approvalRequired(approval)
         : decision.kind === "deny"
           ? denied(invocation, decision.reason)
           : executeSurfaceCapability(invocation, ledger);
-    await root.commit(async (tx) => {
+    // A renderer may read on mount, backfill, or refresh. Do not turn those reads into rows.
+    if (passive && approval === undefined) {
+      return result;
+    }
+    return root.commit(async (tx) => {
       if (approval !== undefined) {
         const draft = await tx.doc(LedgerDoc, root.id);
+        if (coalescePending) {
+          const args = canonicalJson(invocation.arguments);
+          const existing = Object.values(draft.approvals).find(
+            (record) =>
+              record.status === "pending" &&
+              record.invocation.surfaceId === invocation.surfaceId &&
+              record.invocation.surfaceBindingName === invocation.surfaceBindingName &&
+              resolveSurfaceBinding(record.invocation, ledger) === binding &&
+              isDeepStrictEqual(record.invocation.principal, invocation.principal) &&
+              canonicalJson(record.invocation.arguments) === args,
+          );
+          if (existing !== undefined) {
+            return approvalRequired(existing);
+          }
+        }
         draft.approvals[approval.id] = approval;
         await appendTimeline(tx, root.id, {
           type: "approval",
@@ -301,8 +345,8 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         });
       }
       await appendTimeline(tx, root.id, invocationResultItem(invocation, result));
+      return result;
     }, context);
-    return result;
   }
 
   return {
@@ -319,14 +363,41 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         if (options.resume === "on_run") {
           await (deferredConfiguration ??= root.configure(rootAgent, context));
         }
-        return root.submit(
-          {
-            type: "input",
-            content: prompt,
-            ...(runOptions.requestId === undefined ? {} : { requestId: runOptions.requestId }),
-          },
-          context,
-        );
+        const { requestId } = runOptions;
+        if (requestId === undefined) {
+          return root.submit({ type: "input", content: prompt }, context);
+        }
+        const id = await root.commit(async (tx) => {
+          const requests = await tx.doc(RunRequestsDoc, root.id);
+          const key = `request:${requestId}`;
+          if (Object.hasOwn(requests, key)) {
+            if (requests[key] !== prompt) {
+              throw new RunRequestConflictError();
+            }
+            return root.admit(tx, { type: "input", content: prompt, requestId });
+          }
+          // Pi already deduplicated by ID before txtbx recorded the prompt. Verify
+          // a legacy submission in this transaction before adopting it.
+          const existing = await tx.submissionByRequest(root.id, requestId);
+          if (existing !== undefined) {
+            const original = await legacyPrompt(tx, existing);
+            if (original === undefined) {
+              throw new LegacyRunPromptUnavailableError();
+            }
+            if (original !== prompt) {
+              throw new RunRequestConflictError();
+            }
+          }
+          const id =
+            existing?.id ?? (await root.admit(tx, { type: "input", content: prompt, requestId }));
+          requests[key] = prompt;
+          return id;
+        }, context);
+        const handle = await harness.submission(id, context);
+        if (handle === undefined) {
+          throw new Error("admitted run submission is missing");
+        }
+        return handle;
       });
       const settled = await submission.wait(context);
       if (settled.status === "unanswered" && "reason" in settled && settled.reason === "aborted") {
@@ -366,6 +437,17 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         const recorded = await recordAbort();
         return { status: recorded || withdrawn.length > 0 ? "aborted" : "idle" };
       });
+    },
+
+    runState() {
+      return root.commit(async (tx) => {
+        const live = await tx.doc(LiveDoc, root.id);
+        const inbox = await tx.doc(InboxDoc, root.id);
+        return {
+          active: live.run !== undefined,
+          queued: inbox.items.filter((item) => item.mode !== "write").length,
+        };
+      }, context);
     },
 
     async inspect() {
@@ -408,14 +490,18 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       return invoke(invocation, await readLedger());
     },
 
-    async invokeSurfaceTool(surfaceId, toolName, args = {}) {
+    async invokeSurfaceTool(surfaceId, toolName, args = {}, { effect, passive } = {}) {
       const ledger = await readLedger();
       const artifact = lookupSurface(ledger, surfaceId);
       if (artifact === undefined) {
         throw new SurfaceToolLookupError("surface", surfaceId);
       }
-      const binding = artifact.capabilities.find((candidate) => candidate.name === toolName);
-      if (binding === undefined) {
+      const bindings = artifact.capabilities.filter(
+        (candidate) =>
+          candidate.name === toolName && (effect === undefined || candidate.effect === effect),
+      );
+      const [binding] = bindings;
+      if (binding === undefined || bindings.length !== 1) {
         throw new SurfaceToolLookupError("tool", toolName);
       }
       return invoke(
@@ -430,9 +516,11 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
           arguments: args,
           surfaceId: artifact.id,
           surfaceBindingName: binding.name,
+          surfaceBindingEffect: binding.effect,
           requestedAt: now().toISOString(),
         },
         ledger,
+        { binding, passive: passive === true && binding.effect === "query", coalescePending: true },
       );
     },
 
@@ -478,12 +566,66 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   };
 }
 
+async function legacyPrompt(tx: Tx, submission: SubmissionRecord): Promise<string | undefined> {
+  if (submission.type !== "input") {
+    return undefined;
+  }
+  if (submission.entry !== undefined) {
+    const entry = await tx.entry(UserEntry, submission.entry);
+    const message = entry?.model?.[0];
+    return message?.role === "user" && typeof message.content === "string"
+      ? message.content
+      : undefined;
+  }
+  if (submission.status === "queued") {
+    const inbox = await tx.doc(InboxDoc, submission.conversationId);
+    const item = inbox.items.find((candidate) => candidate.id === submission.id);
+    if (
+      item !== undefined &&
+      item.mode !== "write" &&
+      item.entry === undefined &&
+      typeof item.content === "string"
+    ) {
+      return item.content;
+    }
+  }
+  // A withdrawn input with no transcript entry cannot be safely attributed.
+  return undefined;
+}
+
+function canonicalJson(value: JsonValue): string {
+  // Use the persisted JSON encoding (e.g. -0 becomes 0), sorting only object members.
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  const members = Object.entries(value).map(
+    ([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`,
+  );
+  return `{${members.sort().join(",")}}`;
+}
+
+function approvalRequired(approval: ApprovalRecord): CapabilityResult {
+  return {
+    status: "approval_required",
+    invocationId: approval.invocation.id,
+    approvalId: approval.id,
+    message: approval.reason,
+  };
+}
+
 function executeApprovedInvocation(
   invocation: CapabilityInvocation,
   ledger: TxtbxLedger,
   policy: CapabilityPolicy,
 ): CapabilityResult {
-  const decision = decideSurfaceInvocation(invocation, ledger, policy);
+  const binding = resolveSurfaceBinding(invocation, ledger);
+  const decision = decideCapability(invocation, {
+    policy,
+    ...(binding === undefined ? {} : { surfaceBinding: binding }),
+  });
   if (decision.kind === "approval_required") {
     return executeSurfaceCapability(invocation, ledger);
   }
@@ -493,28 +635,27 @@ function executeApprovedInvocation(
   );
 }
 
-function decideSurfaceInvocation(
+function resolveSurfaceBinding(
   invocation: CapabilityInvocation,
   ledger: TxtbxLedger,
-  policy: CapabilityPolicy,
-): CapabilityDecision {
-  const artifact =
-    invocation.surfaceId === undefined ? undefined : lookupSurface(ledger, invocation.surfaceId);
-  const principalMatches =
-    invocation.principal.kind !== "surface" ||
-    invocation.principal.surfaceId === invocation.surfaceId;
-  const binding = principalMatches
-    ? artifact?.capabilities.find(
-        (candidate) =>
-          candidate.capability === invocation.capability &&
-          (invocation.surfaceBindingName === undefined ||
-            candidate.name === invocation.surfaceBindingName),
-      )
-    : undefined;
-  return decideCapability(invocation, {
-    policy,
-    ...(binding === undefined ? {} : { surfaceBinding: binding }),
-  });
+): SurfaceCapabilityBinding | undefined {
+  if (
+    invocation.surfaceId === undefined ||
+    (invocation.principal.kind === "surface" &&
+      invocation.principal.surfaceId !== invocation.surfaceId)
+  ) {
+    return undefined;
+  }
+  const bindings = lookupSurface(ledger, invocation.surfaceId)?.capabilities.filter(
+    (candidate) =>
+      candidate.capability === invocation.capability &&
+      (invocation.surfaceBindingName === undefined ||
+        candidate.name === invocation.surfaceBindingName) &&
+      (invocation.surfaceBindingEffect === undefined ||
+        candidate.effect === invocation.surfaceBindingEffect),
+  );
+  // Old records without an effect are safe only when the binding is unambiguous.
+  return bindings?.length === 1 ? bindings[0] : undefined;
 }
 
 function lookupSurface(ledger: TxtbxLedger, id: string): SurfaceArtifact | undefined {

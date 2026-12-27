@@ -209,17 +209,17 @@ export function createSurfaceArtifact(
     issues.push("surface payload must be JSON");
   }
 
-  const capabilities = input.capabilities ?? [];
+  const capabilities = (input.capabilities ?? []).map(normalizeSurfaceBinding);
   const names = new Set<string>();
   for (const binding of capabilities) {
-    if (binding.name.trim().length === 0) {
+    if (binding.name.length === 0) {
       issues.push("surface capability name must not be empty");
     }
     if (names.has(binding.name)) {
       issues.push(`duplicate surface capability: ${binding.name}`);
     }
     names.add(binding.name);
-    if (binding.capability.trim().length === 0) {
+    if (binding.capability.length === 0) {
       issues.push(`surface capability ${binding.name} has no txtbx capability`);
     }
   }
@@ -236,7 +236,7 @@ export function createSurfaceArtifact(
       ? {}
       : { title: input.title.trim() }),
     payload: input.payload,
-    capabilities: capabilities.map(normalizeSurfaceBinding),
+    capabilities,
     createdBy: options.principal,
     createdAt: (options.now ?? new Date()).toISOString(),
     revision: options.revision ?? 1,

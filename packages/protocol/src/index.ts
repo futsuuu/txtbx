@@ -191,6 +191,7 @@ export const CapabilityInvocationSchema = readonlyObject({
   surfaceId: z.string().optional(),
   // Authorization must not substitute another binding that names the same capability.
   surfaceBindingName: z.string().optional(),
+  surfaceBindingEffect: SurfaceEffectSchema.optional(),
   requestedAt: z.string(),
 });
 export type CapabilityInvocation = z.infer<typeof CapabilityInvocationSchema>;
@@ -351,6 +352,10 @@ export type TextDelta = z.infer<typeof TextDeltaSchema>;
 export const TextClearSchema = readonlyObject(itemId);
 export type TextClear = z.infer<typeof TextClearSchema>;
 
+/** Current coordinator work, sent on every root SSE connection and on change (no event ID). */
+export const RunStateSchema = readonlyObject({ active: z.boolean(), queued: nonnegativeInteger });
+export type RunState = z.infer<typeof RunStateSchema>;
+
 const streamSnapshotEntries = {
   cursor: TimelineCursorSchema,
   reset: z.boolean(),
@@ -384,6 +389,10 @@ export const InvokeRequestSchema = readonlyObject({
   surfaceId: nonblank,
   tool: nonblank,
   args: JsonObjectSchema.optional(),
+  // When supplied, the stored binding must match the caller's dispatch path.
+  effect: SurfaceEffectSchema.optional(),
+  // Ambient renderer reads need not be recorded in the timeline.
+  passive: z.boolean().optional(),
 });
 export type InvokeRequest = z.infer<typeof InvokeRequestSchema>;
 
@@ -415,7 +424,10 @@ export type TxtbxInspection = z.infer<typeof TxtbxInspectionSchema>;
 export const HealthResponseSchema = readonlyObject({ ok: z.literal(true) });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
-export const ErrorResponseSchema = readonlyObject({ error: z.string() });
+export const ErrorResponseSchema = readonlyObject({
+  error: z.string(),
+  code: z.literal("legacy_prompt_unavailable").optional(),
+});
 export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
 
 // Internal contracts. These are not serialized by the daemon.

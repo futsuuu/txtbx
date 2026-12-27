@@ -254,7 +254,9 @@ describe("txtbx Pi Durable runtime", () => {
       });
     }
     await runtime.run("Inspect this workspace", { requestId: "history" });
-    await runtime.run("Duplicate prompt must not be logged", { requestId: "history" });
+    await expect(
+      runtime.run("Different prompt must not be logged", { requestId: "history" }),
+    ).rejects.toThrow("requestId already used with a different prompt");
 
     const recent = await runtime.timeline.page();
     expect(recent?.events.map(({ item }) => item.type)).toEqual([

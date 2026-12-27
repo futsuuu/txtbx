@@ -10,7 +10,9 @@ export {
 } from "./extensions.ts";
 export {
   createMemoryStorage,
+  LegacyRunPromptUnavailableError,
   openTxtbxRuntime,
+  RunRequestConflictError,
   SurfaceToolLookupError,
   type ApprovalAction,
   type ApprovalResolution,

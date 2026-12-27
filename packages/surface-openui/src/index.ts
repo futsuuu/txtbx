@@ -8,7 +8,9 @@ import type {
   SurfaceCapabilityBinding,
 } from "@txtbx/protocol";
 
-export const OPENUI_SURFACE_FORMAT = "openui";
+import { OPENUI_SURFACE_FORMAT } from "./web-program.ts";
+
+export * from "./web-program.ts";
 
 export type OpenUiToolBinding = SurfaceCapabilityBinding;
 

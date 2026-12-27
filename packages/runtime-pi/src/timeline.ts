@@ -5,6 +5,7 @@ import {
   AssistantEntry,
   defineDoc,
   defineEntry,
+  InboxDoc,
   LiveDoc,
   ToolResultEntry,
   UserEntry,
@@ -245,7 +246,10 @@ function createTimeline<Item extends { type: string }, Scope>(
           changes.some((change) =>
             change.type === "entry"
               ? change.value.conversationId === conversationId && isTimelineKind(change.value)
-              : isLiveChange(change) && change.conversationId === conversationId,
+              : change.type === "document" &&
+                change.conversationId === conversationId &&
+                (isLiveChange(change) ||
+                  (conversationId === root.id && change.record.kind === InboxDoc.definition.kind)),
           )
         ) {
           changed();

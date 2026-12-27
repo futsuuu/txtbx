@@ -18,14 +18,27 @@ runtime spine (conversations, tasks, documents, recovery).
   its cwd (`NodeExecutionEnv` for now).
 - **Daemon.** One process owns SQLite and serves CLI or UI clients over HTTP.
   `GET /health` checks liveness and `GET /snapshot` inspects state.
-  `POST /run` submits a prompt and may resume unfinished durable work.
+  `POST /run` submits a prompt and may resume unfinished durable work. An
+  optional `requestId` deduplicates admission for the same exact prompt and
+  returns `409` if reused with different text, even after settlement or
+  restart. The web composer reuses it when retrying a failed response.
+  Legacy exception: if a queued input was withdrawn before reaching the
+  transcript, Pi retains its request ID and abort outcome but not its text.
+  Any retry of that ID returns `409` with code `legacy_prompt_unavailable`,
+  without binding the supplied text or admitting a new run. If the original
+  text is still in the inbox or transcript, normal retry rules apply.
   `POST /abort` takes no body. It uses Pi Durable's conversation abort to
   stop the coordinator and its owned workers, and withdraw queued prompts.
   It returns `200` with `{"status":"aborted"}` after cancellation settles,
   or `{"status":"idle"}` if nothing was stopped. Cancelled `/run` requests
   return `unanswered` with reason `aborted`; they are not resumed by a new
   prompt or after restart. `POST /invoke` uses the stored surface binding.
-  Timeline delivery uses SSE; commands stay on HTTP.
+  Timeline delivery uses SSE; commands stay on HTTP. Browser writes must
+  come from the exact HTTP origin for the request's loopback `Host`
+  (`127.0.0.1`, `localhost`, or `[::1]`), preserved through Vite. If sent,
+  `Sec-Fetch-Site` must be `same-origin`. The Vite proxy disables CORS for
+  reads as well. Origin-less CLI calls still work.
+  `/run` and `/invoke` require `Content-Type: application/json`.
 
 ## Timeline delivery
 
@@ -33,6 +46,9 @@ The ledger holds current assignments, surfaces, and approvals. An append-only
 UI timeline projects root prompts and coordinator text from durable messages;
 assignment, surface, and approval entries are written in the same commits as
 ledger changes. Invocation entries record outcomes without query payloads.
+Renderer reads can still run on historical surfaces. A `/invoke` caller can
+mark a read `passive: true` to omit its invocation row; this only applies to
+query bindings. An explicit query is logged even with `effect: "query"`.
 An aborted turn emits a durable `run.aborted` item. Still-running assignments
 are upserted as `failed` with `error: "aborted"`. Live coordinator and worker
 partials are removed via `text.clear`.
@@ -50,7 +66,18 @@ partials are removed via `text.clear`.
 - Cursors are `{ logId, seq }` in JSON and `logId:seq` in SSE IDs and URLs.
   `Last-Event-ID` (or `?since=` when the header is absent) resumes after a valid
   cursor, including after restart. An invalid cursor gets a snapshot with
-  `reset: true`.
+  `reset: true`. The web UI closes and reconnects from its last applied
+  cursor, not EventSource's received ID; an invalid snapshot forces a fresh
+  snapshot. Retries back off from 1 to 30 seconds, and rejected frames leave
+  the UI in an incompatibility state until replay succeeds. Both streams
+  send an ID-less `ready` frame carrying the current cursor after initial
+  replay and transient state; opening the socket is not enough.
+- Root SSE also sends `run.state` with `{ active, queued }`: whether a
+  coordinator run is active and the number of queued inputs. This state has
+  no SSE ID; it is sent on every connection and when it changes. It is
+  independent of display history and drives Abort visibility in both panels.
+  Worker drill-down uses assignment metadata from the ledger and live
+  upserts, not from the currently visible timeline window.
 - The snapshot's `timeline` and `GET /timeline?before=<cursor>` return
   `{ events, hasMore, nextBefore }`. Pages are oldest-first within each page,
   exclude `before`, and prefer to start at a prompt. A turn longer than the
@@ -82,7 +109,12 @@ Publishing a surface grants no authority. Surface calls go through the
 gateway: translation, policy decision, then an allowlisted executor or a
 pending approval. `POST /approvals/<id>/approve` rechecks policy before using
 that same executor; `POST /approvals/<id>/reject` records the decision without
-executing.
+executing. The OpenUI renderer's tool provider is query-only; a button
+executes the mutation selected by its action plan on a separate path. Both
+paths send their expected binding effect to the daemon. A surface awaiting
+approval disables actions until the ledger reports a decision. Equivalent
+invocations of the same surface binding share a pending approval; after it
+resolves, another invoke can create a new approval.
 
 The delegate tool is replay-safe (assignment ID from the tool task ID, child
 found via Pi Durable ownership, deterministic submission request ID), but
@@ -90,9 +122,13 @@ external side effects from worker tools are not exactly-once.
 
 ## Known limits
 
-- No bundled UI. The daemon API is unauthenticated and binds loopback by
-  default; expose it only to trusted clients.
-- Surface worker delegation has no headless executor yet.
+- The daemon does not serve the web UI. The daemon API is unauthenticated
+  and binds loopback by default; expose it only to trusted clients. The
+  browser origin check is not authentication for native clients.
+- A repeatedly malformed event stalls replay rather than skipping data.
+  Web run retries are kept in the current page, not persisted across reloads.
+- Approval resolves one invocation, not the rest of a paused OpenUI action
+  plan. Surface worker delegation has no headless executor yet.
 - Workers are foreground only.
 - No sandbox: `bash` runs as the host user and is not path-confined, so a
   `bash`-granted worker can reach the whole host filesystem.

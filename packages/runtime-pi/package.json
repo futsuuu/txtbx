@@ -21,7 +21,8 @@
     "@earendil-works/pi-durable": "catalog:",
     "@earendil-works/pi-schema": "catalog:",
     "@txtbx/core": "workspace:*",
-    "@txtbx/protocol": "workspace:*"
+    "@txtbx/protocol": "workspace:*",
+    "@txtbx/surface-openui": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",

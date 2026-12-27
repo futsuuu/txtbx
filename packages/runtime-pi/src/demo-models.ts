@@ -2,6 +2,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Models } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { ModelRef } from "@txtbx/protocol";
+import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
 import { DELEGATE_WORKER_TOOL, PUBLISH_SURFACE_TOOL } from "./extensions.ts";
 
 export const DEMO_MODEL: ModelRef = { provider: "faux", modelId: "txtbx-demo" };
@@ -48,12 +49,12 @@ export function createScriptedDemoModels({
     ),
     fauxAssistantMessage(
       fauxToolCall(PUBLISH_SURFACE_TOOL, {
-        format: "openui",
-        version: "prototype-1",
+        format: OPENUI_SURFACE_FORMAT,
+        version: OPENUI_SURFACE_VERSION,
         title: "txtbx assignments",
         payload: {
           program:
-            'root = Stack([Title("txtbx assignments"), Table(assignments)])\nassignments = Query("list_assignments", {})',
+            'root = Stack(@Each(assignments, "row", Text(row.report.summary)))\nassignments = Query("list_assignments", {})',
         },
         capabilities: [
           {

@@ -4,7 +4,7 @@ export const COORDINATOR_INSTRUCTIONS = [
   "Delegate bounded, self-contained work with delegate_worker. Give each worker an objective,",
   "the context it needs, acceptance criteria, and the smallest tool capability set that can work.",
   "Do not assume a worker succeeded; read its structured report and uncertainties.",
-  "Publish a surface only when a durable visual artifact would help a future UI. A surface is",
+  "Publish a surface only when a durable visual artifact would help the user. A surface is",
   "an opaque versioned payload plus capability bindings; publishing one grants no authority.",
   "Answer the user directly after worker reports return. Mention blockers plainly.",
 ].join("\n");
