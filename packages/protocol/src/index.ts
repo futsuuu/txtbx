@@ -1,18 +1,17 @@
-// oxlint-disable-next-line import/no-namespace -- keep Valibot's schema DSL qualified.
-import * as v from "valibot";
+import { z } from "zod/v4";
 
-export { parse as parseWire, safeParse as safeParseWire } from "valibot";
+export { parse as parseWire, safeParse as safeParseWire } from "zod/v4";
 
 export type JsonValue = null | boolean | number | string | Array<JsonValue> | JsonObject;
 export type JsonObject = { [key: string]: JsonValue };
 
 // JSON keys are data, including keys such as "constructor" and "__proto__".
 // Validate both container kinds with the same nonrecursive walker.
-export const JsonObjectSchema = v.custom<JsonObject>(
+export const JsonObjectSchema = z.custom<JsonObject>(
   (input) => isPlainObject(input) && hasJsonContents(input),
   "Expected a JSON object",
 );
-export const JsonValueSchema = v.custom<JsonValue>(
+export const JsonValueSchema = z.custom<JsonValue>(
   (input) =>
     Array.isArray(input) || isPlainObject(input) ? hasJsonContents(input) : isJsonScalar(input),
   "Expected a JSON value",
@@ -69,179 +68,187 @@ function hasJsonContents(root: object): boolean {
 }
 
 // Named envelopes ignore unknown fields; readonly affects types, not runtime objects.
-function readonlyObject<const Entries extends v.ObjectEntries>(entries: Entries) {
-  return v.pipe(v.object(entries), v.readonly());
+function readonlyOutput<Schema extends z.ZodType>(schema: Schema) {
+  return schema.transform((value): Readonly<z.output<Schema>> => value);
 }
 
-const nonnegativeInteger = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+function readonlyObject<const Shape extends z.ZodRawShape>(shape: Shape) {
+  return readonlyOutput(z.object(shape));
+}
 
-export const ModelRefSchema = readonlyObject({ provider: v.string(), modelId: v.string() });
-export type ModelRef = v.InferOutput<typeof ModelRefSchema>;
+const nonnegativeInteger = z.int().nonnegative();
+
+export const ModelRefSchema = readonlyObject({ provider: z.string(), modelId: z.string() });
+export type ModelRef = z.infer<typeof ModelRefSchema>;
 
 export const TOOL_CAPABILITIES = ["read", "write", "edit", "bash"] as const;
-export const ToolCapabilitySchema = v.picklist(TOOL_CAPABILITIES);
-export type ToolCapability = v.InferOutput<typeof ToolCapabilitySchema>;
+export const ToolCapabilitySchema = z.enum(TOOL_CAPABILITIES);
+export type ToolCapability = z.infer<typeof ToolCapabilitySchema>;
 
-export const PrincipalSchema = v.pipe(
-  v.variant("kind", [
-    v.object({ kind: v.literal("coordinator"), id: v.string() }),
-    v.object({ kind: v.literal("worker"), id: v.string(), assignmentId: v.string() }),
-    v.object({ kind: v.literal("surface"), id: v.string(), surfaceId: v.string() }),
-    v.object({ kind: v.literal("system"), id: v.string() }),
+export const PrincipalSchema = readonlyOutput(
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("coordinator"), id: z.string() }),
+    z.object({ kind: z.literal("worker"), id: z.string(), assignmentId: z.string() }),
+    z.object({ kind: z.literal("surface"), id: z.string(), surfaceId: z.string() }),
+    z.object({ kind: z.literal("system"), id: z.string() }),
   ]),
-  v.readonly(),
 );
-export type Principal = v.InferOutput<typeof PrincipalSchema>;
+export type Principal = z.infer<typeof PrincipalSchema>;
 
 export const WorkerAssignmentSchema = readonlyObject({
-  id: v.string(),
-  objective: v.string(),
-  context: v.string(),
-  acceptanceCriteria: v.array(v.string()),
-  capabilities: v.array(ToolCapabilitySchema),
-  cwd: v.string(),
-  maxTurns: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(200)),
+  id: z.string(),
+  objective: z.string(),
+  context: z.string(),
+  acceptanceCriteria: z.array(z.string()),
+  capabilities: z.array(ToolCapabilitySchema),
+  cwd: z.string(),
+  maxTurns: z.int().min(1).max(200),
   model: ModelRefSchema,
-  createdAt: v.string(),
+  createdAt: z.string(),
 });
-export type WorkerAssignment = v.InferOutput<typeof WorkerAssignmentSchema>;
+export type WorkerAssignment = z.infer<typeof WorkerAssignmentSchema>;
 
-export const WorkerReportStatusSchema = v.picklist(["completed", "blocked", "failed"]);
-export type WorkerReportStatus = v.InferOutput<typeof WorkerReportStatusSchema>;
+export const WorkerReportStatusSchema = z.enum(["completed", "blocked", "failed"]);
+export type WorkerReportStatus = z.infer<typeof WorkerReportStatusSchema>;
 
 export const WorkerEvidenceSchema = readonlyObject({
-  kind: v.picklist(["file", "command", "test", "observation", "other"]),
-  summary: v.string(),
-  reference: v.optional(v.string()),
+  kind: z.enum(["file", "command", "test", "observation", "other"]),
+  summary: z.string(),
+  reference: z.string().optional(),
 });
-export type WorkerEvidence = v.InferOutput<typeof WorkerEvidenceSchema>;
+export type WorkerEvidence = z.infer<typeof WorkerEvidenceSchema>;
 
 export const ArtifactReferenceSchema = readonlyObject({
-  kind: v.string(),
-  id: v.string(),
-  title: v.optional(v.string()),
-  uri: v.optional(v.string()),
+  kind: z.string(),
+  id: z.string(),
+  title: z.string().optional(),
+  uri: z.string().optional(),
 });
-export type ArtifactReference = v.InferOutput<typeof ArtifactReferenceSchema>;
+export type ArtifactReference = z.infer<typeof ArtifactReferenceSchema>;
 
 export const WorkerReportSchema = readonlyObject({
   status: WorkerReportStatusSchema,
-  summary: v.string(),
-  evidence: v.array(WorkerEvidenceSchema),
-  artifacts: v.array(ArtifactReferenceSchema),
-  uncertainties: v.array(v.string()),
+  summary: z.string(),
+  evidence: z.array(WorkerEvidenceSchema),
+  artifacts: z.array(ArtifactReferenceSchema),
+  uncertainties: z.array(z.string()),
 });
-export type WorkerReport = v.InferOutput<typeof WorkerReportSchema>;
+export type WorkerReport = z.infer<typeof WorkerReportSchema>;
 
-export const AssignmentStatusSchema = v.picklist([
+export const AssignmentStatusSchema = z.enum([
   "queued",
   "running",
   "completed",
   "blocked",
   "failed",
 ]);
-export type AssignmentStatus = v.InferOutput<typeof AssignmentStatusSchema>;
+export type AssignmentStatus = z.infer<typeof AssignmentStatusSchema>;
 
 export const AssignmentRecordSchema = readonlyObject({
   assignment: WorkerAssignmentSchema,
   status: AssignmentStatusSchema,
-  parentConversationId: v.string(),
-  workerConversationId: v.optional(v.string()),
-  report: v.optional(WorkerReportSchema),
-  error: v.optional(v.string()),
-  updatedAt: v.string(),
+  parentConversationId: z.string(),
+  workerConversationId: z.string().optional(),
+  report: WorkerReportSchema.optional(),
+  error: z.string().optional(),
+  updatedAt: z.string(),
 });
-export type AssignmentRecord = v.InferOutput<typeof AssignmentRecordSchema>;
+export type AssignmentRecord = z.infer<typeof AssignmentRecordSchema>;
 
-export const SurfaceEffectSchema = v.picklist(["query", "mutation"]);
-export type SurfaceEffect = v.InferOutput<typeof SurfaceEffectSchema>;
-export const SurfaceApprovalSchema = v.picklist(["never", "required"]);
-export type SurfaceApproval = v.InferOutput<typeof SurfaceApprovalSchema>;
+export const SurfaceEffectSchema = z.enum(["query", "mutation"]);
+export type SurfaceEffect = z.infer<typeof SurfaceEffectSchema>;
+export const SurfaceApprovalSchema = z.enum(["never", "required"]);
+export type SurfaceApproval = z.infer<typeof SurfaceApprovalSchema>;
 
 export const SurfaceCapabilityBindingSchema = readonlyObject({
   // Name exposed inside the surface program, for example an OpenUI Query tool name.
-  name: v.string(),
+  name: z.string(),
   // Stable txtbx capability that the host gateway actually authorizes and executes.
-  capability: v.string(),
+  capability: z.string(),
   effect: SurfaceEffectSchema,
   approval: SurfaceApprovalSchema,
 });
-export type SurfaceCapabilityBinding = v.InferOutput<typeof SurfaceCapabilityBindingSchema>;
+export type SurfaceCapabilityBinding = z.infer<typeof SurfaceCapabilityBindingSchema>;
 
 export const SurfaceArtifactSchema = readonlyObject({
-  id: v.string(),
-  format: v.string(),
-  version: v.string(),
-  title: v.optional(v.string()),
+  id: z.string(),
+  format: z.string(),
+  version: z.string(),
+  title: z.string().optional(),
   payload: JsonValueSchema,
-  capabilities: v.array(SurfaceCapabilityBindingSchema),
+  capabilities: z.array(SurfaceCapabilityBindingSchema),
   createdBy: PrincipalSchema,
-  createdAt: v.string(),
+  createdAt: z.string(),
   revision: nonnegativeInteger,
 });
-export type SurfaceArtifact = v.InferOutput<typeof SurfaceArtifactSchema>;
+export type SurfaceArtifact = z.infer<typeof SurfaceArtifactSchema>;
 
 export const CapabilityInvocationSchema = readonlyObject({
-  id: v.string(),
+  id: z.string(),
   principal: PrincipalSchema,
-  capability: v.string(),
+  capability: z.string(),
   arguments: JsonObjectSchema,
-  surfaceId: v.optional(v.string()),
+  surfaceId: z.string().optional(),
   // Authorization must not substitute another binding that names the same capability.
-  surfaceBindingName: v.optional(v.string()),
-  requestedAt: v.string(),
+  surfaceBindingName: z.string().optional(),
+  requestedAt: z.string(),
 });
-export type CapabilityInvocation = v.InferOutput<typeof CapabilityInvocationSchema>;
+export type CapabilityInvocation = z.infer<typeof CapabilityInvocationSchema>;
 
-const completedResultEntries = { status: v.literal("completed"), invocationId: v.string() };
-const uncompletedResult = v.object({
-  status: v.picklist(["denied", "approval_required", "not_implemented", "failed"]),
-  invocationId: v.string(),
-  message: v.string(),
-  approvalId: v.optional(v.string()),
+const completedResultEntries = { status: z.literal("completed"), invocationId: z.string() };
+const uncompletedResult = z.object({
+  status: z.enum(["denied", "approval_required", "not_implemented", "failed"]),
+  invocationId: z.string(),
+  message: z.string(),
+  approvalId: z.string().optional(),
 });
-export const CapabilityResultSchema = v.pipe(
-  v.variant("status", [
-    v.object({ ...completedResultEntries, value: JsonValueSchema }),
+export const CapabilityResultSchema = readonlyOutput(
+  z.discriminatedUnion("status", [
+    z.object({ ...completedResultEntries, value: JsonValueSchema }),
     uncompletedResult,
   ]),
-  v.readonly(),
 );
-export type CapabilityResult = v.InferOutput<typeof CapabilityResultSchema>;
+export type CapabilityResult = z.infer<typeof CapabilityResultSchema>;
 
 export const ApprovalRecordSchema = readonlyObject({
-  id: v.string(),
+  id: z.string(),
   invocation: CapabilityInvocationSchema,
-  status: v.picklist(["pending", "approved", "rejected", "expired"]),
-  reason: v.string(),
-  createdAt: v.string(),
-  decidedAt: v.optional(v.string()),
-  result: v.optional(CapabilityResultSchema),
+  status: z.enum(["pending", "approved", "rejected", "expired"]),
+  reason: z.string(),
+  createdAt: z.string(),
+  decidedAt: z.string().optional(),
+  result: CapabilityResultSchema.optional(),
 });
-export type ApprovalRecord = v.InferOutput<typeof ApprovalRecordSchema>;
+export type ApprovalRecord = z.infer<typeof ApprovalRecordSchema>;
 
-function ledgerRecords<RecordSchema extends v.GenericSchema>(record: RecordSchema) {
-  // Valibot records accept arrays and silently skip these IDs. Reject both before parsing entries.
-  return v.pipe(
-    v.custom<object>(isPlainObject, "Expected an ID-keyed object"),
-    v.check(
-      (input) =>
-        !["constructor", "prototype", "__proto__"].some((key) => Object.hasOwn(input, key)),
-      "Ledger IDs cannot be constructor, prototype, or __proto__",
-    ),
-    v.record(v.string(), record),
-    // Valibot infers a readonly index when entries are readonly; the ledger updates entries in place.
-    v.transform((entries): Record<string, v.InferOutput<RecordSchema>> => entries),
+function ledgerRecords<Entry extends z.ZodType>(entry: Entry) {
+  // Check the input before the record parser can silently strip __proto__.
+  return z.preprocess(
+    (input, ctx) => {
+      if (!isPlainObject(input)) {
+        ctx.addIssue({ code: "custom", message: "Expected an ID-keyed object" });
+        return z.NEVER;
+      }
+      if (["constructor", "prototype", "__proto__"].some((key) => Object.hasOwn(input, key))) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Ledger IDs cannot be constructor, prototype, or __proto__",
+        });
+        return z.NEVER;
+      }
+      return input;
+    },
+    z.record(z.string(), entry),
   );
 }
 
 export const TxtbxLedgerSchema = readonlyObject({
-  version: v.literal(1),
+  version: z.literal(1),
   assignments: ledgerRecords(AssignmentRecordSchema),
   surfaces: ledgerRecords(SurfaceArtifactSchema),
   approvals: ledgerRecords(ApprovalRecordSchema),
 });
-export type TxtbxLedger = v.InferOutput<typeof TxtbxLedgerSchema>;
+export type TxtbxLedger = z.infer<typeof TxtbxLedgerSchema>;
 
 export const EMPTY_LEDGER: TxtbxLedger = {
   version: 1,
@@ -250,107 +257,104 @@ export const EMPTY_LEDGER: TxtbxLedger = {
   approvals: {},
 };
 
-export const TimelineCursorSchema = readonlyObject({ logId: v.string(), seq: nonnegativeInteger });
-export type TimelineCursor = v.InferOutput<typeof TimelineCursorSchema>;
+export const TimelineCursorSchema = readonlyObject({ logId: z.string(), seq: nonnegativeInteger });
+export type TimelineCursor = z.infer<typeof TimelineCursorSchema>;
 
-const itemId = { itemId: v.string() };
+const itemId = { itemId: z.string() };
 
 /** Each event replaces the previous version of its item, if any. */
-export const TimelineItemSchema = v.pipe(
-  v.variant("type", [
-    v.object({
+export const TimelineItemSchema = readonlyOutput(
+  z.discriminatedUnion("type", [
+    z.object({
       ...itemId,
-      type: v.picklist(["user.prompt", "coordinator.message"]),
-      text: v.string(),
+      type: z.enum(["user.prompt", "coordinator.message"]),
+      text: z.string(),
     }),
-    v.object({ ...itemId, type: v.literal("run.aborted") }),
-    v.object({ ...itemId, type: v.literal("assignment"), record: AssignmentRecordSchema }),
-    v.object({ ...itemId, type: v.literal("surface"), artifact: SurfaceArtifactSchema }),
-    v.object({ ...itemId, type: v.literal("approval"), record: ApprovalRecordSchema }),
-    v.object({
+    z.object({ ...itemId, type: z.literal("run.aborted") }),
+    z.object({ ...itemId, type: z.literal("assignment"), record: AssignmentRecordSchema }),
+    z.object({ ...itemId, type: z.literal("surface"), artifact: SurfaceArtifactSchema }),
+    z.object({ ...itemId, type: z.literal("approval"), record: ApprovalRecordSchema }),
+    z.object({
       ...itemId,
-      type: v.literal("invocation.result"),
-      capability: v.string(),
+      type: z.literal("invocation.result"),
+      capability: z.string(),
       // Timeline outcomes omit completed query values, which can include the entire ledger.
-      result: v.pipe(
-        v.variant("status", [v.object(completedResultEntries), uncompletedResult]),
-        v.readonly(),
+      result: readonlyOutput(
+        z.discriminatedUnion("status", [z.object(completedResultEntries), uncompletedResult]),
       ),
     }),
   ]),
-  v.readonly(),
 );
-export type TimelineItem = v.InferOutput<typeof TimelineItemSchema>;
+export type TimelineItem = z.infer<typeof TimelineItemSchema>;
 
 export const WorkerToolCallSchema = readonlyObject({
-  callId: v.string(),
-  name: v.string(),
+  callId: z.string(),
+  name: z.string(),
   arguments: JsonObjectSchema,
 });
-export type WorkerToolCall = v.InferOutput<typeof WorkerToolCallSchema>;
+export type WorkerToolCall = z.infer<typeof WorkerToolCallSchema>;
 
-export const WorkerTimelineItemSchema = v.pipe(
-  v.variant("type", [
-    v.object({ ...itemId, type: v.literal("worker.prompt"), text: v.string() }),
-    v.object({
+export const WorkerTimelineItemSchema = readonlyOutput(
+  z.discriminatedUnion("type", [
+    z.object({ ...itemId, type: z.literal("worker.prompt"), text: z.string() }),
+    z.object({
       ...itemId,
-      type: v.literal("worker.message"),
-      text: v.string(),
-      outcome: v.picklist(["completed", "aborted", "error"]),
-      toolCalls: v.pipe(v.array(WorkerToolCallSchema), v.readonly()),
+      type: z.literal("worker.message"),
+      text: z.string(),
+      outcome: z.enum(["completed", "aborted", "error"]),
+      toolCalls: readonlyOutput(z.array(WorkerToolCallSchema)),
     }),
-    v.object({
+    z.object({
       ...itemId,
-      type: v.literal("worker.tool.result"),
-      callId: v.string(),
-      name: v.string(),
-      text: v.string(),
-      isError: v.boolean(),
+      type: z.literal("worker.tool.result"),
+      callId: z.string(),
+      name: z.string(),
+      text: z.string(),
+      isError: z.boolean(),
     }),
   ]),
-  v.readonly(),
 );
-export type WorkerTimelineItem = v.InferOutput<typeof WorkerTimelineItemSchema>;
+export type WorkerTimelineItem = z.infer<typeof WorkerTimelineItemSchema>;
 
 const eventEntries = { cursor: TimelineCursorSchema };
 export const TimelineEventSchema = readonlyObject({ ...eventEntries, item: TimelineItemSchema });
-export type TimelineEvent = v.InferOutput<typeof TimelineEventSchema>;
+export type TimelineEvent = z.infer<typeof TimelineEventSchema>;
 export const WorkerTimelineEventSchema = readonlyObject({
   ...eventEntries,
   item: WorkerTimelineItemSchema,
 });
-export type WorkerTimelineEvent = v.InferOutput<typeof WorkerTimelineEventSchema>;
+export type WorkerTimelineEvent = z.infer<typeof WorkerTimelineEventSchema>;
 
-const pageEntries = { hasMore: v.boolean(), nextBefore: v.nullable(TimelineCursorSchema) };
+const pageEntries = { hasMore: z.boolean(), nextBefore: TimelineCursorSchema.nullable() };
 export const TimelinePageSchema = readonlyObject({
   ...pageEntries,
-  events: v.pipe(v.array(TimelineEventSchema), v.readonly()),
+  events: readonlyOutput(z.array(TimelineEventSchema)),
 });
-export type TimelinePage = v.InferOutput<typeof TimelinePageSchema>;
+export type TimelinePage = z.infer<typeof TimelinePageSchema>;
 export const WorkerTimelinePageSchema = readonlyObject({
   ...pageEntries,
-  events: v.pipe(v.array(WorkerTimelineEventSchema), v.readonly()),
+  events: readonlyOutput(z.array(WorkerTimelineEventSchema)),
 });
-export type WorkerTimelinePage = v.InferOutput<typeof WorkerTimelinePageSchema>;
+export type WorkerTimelinePage = z.infer<typeof WorkerTimelinePageSchema>;
 
-export const PartialTextSchema = readonlyObject({ ...itemId, text: v.string() });
-export type PartialText = v.InferOutput<typeof PartialTextSchema>;
+export const PartialTextSchema = readonlyObject({ ...itemId, text: z.string() });
+export type PartialText = z.infer<typeof PartialTextSchema>;
 
 export const TextDeltaSchema = readonlyObject({
   ...itemId,
   // Replace text from this UTF-16 offset onward.
   offset: nonnegativeInteger,
-  delta: v.string(),
+  delta: z.string(),
 });
-export type TextDelta = v.InferOutput<typeof TextDeltaSchema>;
+export type TextDelta = z.infer<typeof TextDeltaSchema>;
 
 export const TextClearSchema = readonlyObject(itemId);
-export type TextClear = v.InferOutput<typeof TextClearSchema>;
+export type TextClear = z.infer<typeof TextClearSchema>;
 
 const streamSnapshotEntries = {
   cursor: TimelineCursorSchema,
-  reset: v.boolean(),
-  partial: v.nullable(PartialTextSchema),
+  reset: z.boolean(),
+  partial: PartialTextSchema.nullable(),
 };
 
 export const TimelineSnapshotSchema = readonlyObject({
@@ -358,64 +362,61 @@ export const TimelineSnapshotSchema = readonlyObject({
   timeline: TimelinePageSchema,
   ledger: TxtbxLedgerSchema,
 });
-export type TimelineSnapshot = v.InferOutput<typeof TimelineSnapshotSchema>;
+export type TimelineSnapshot = z.infer<typeof TimelineSnapshotSchema>;
 
 export const WorkerTimelineSnapshotSchema = readonlyObject({
   ...streamSnapshotEntries,
   timeline: WorkerTimelinePageSchema,
-  assignmentId: v.string(),
+  assignmentId: z.string(),
 });
-export type WorkerTimelineSnapshot = v.InferOutput<typeof WorkerTimelineSnapshotSchema>;
+export type WorkerTimelineSnapshot = z.infer<typeof WorkerTimelineSnapshotSchema>;
 
 // Validate nonblank strings without normalizing the original text or IDs.
-const nonblank = v.pipe(
-  v.string(),
-  v.check((value) => value.trim().length > 0, "Expected nonblank text"),
-);
+const nonblank = z.string().refine((value) => value.trim().length > 0, "Expected nonblank text");
 
 export const RunRequestSchema = readonlyObject({
   prompt: nonblank,
-  requestId: v.optional(v.string()),
+  requestId: z.string().optional(),
 });
-export type RunRequest = v.InferOutput<typeof RunRequestSchema>;
+export type RunRequest = z.infer<typeof RunRequestSchema>;
 
 export const InvokeRequestSchema = readonlyObject({
   surfaceId: nonblank,
   tool: nonblank,
-  args: v.optional(JsonObjectSchema),
+  args: JsonObjectSchema.optional(),
 });
-export type InvokeRequest = v.InferOutput<typeof InvokeRequestSchema>;
+export type InvokeRequest = z.infer<typeof InvokeRequestSchema>;
 
 export const TxtbxRunResultSchema = readonlyObject({
-  status: v.picklist(["done", "unanswered"]),
-  answer: v.string(),
-  reason: v.optional(v.string()),
+  status: z.enum(["done", "unanswered"]),
+  answer: z.string(),
+  reason: z.string().optional(),
   ledger: TxtbxLedgerSchema,
 });
-export type TxtbxRunResult = v.InferOutput<typeof TxtbxRunResultSchema>;
+export type TxtbxRunResult = z.infer<typeof TxtbxRunResultSchema>;
 
-export const TxtbxAbortResultSchema = readonlyObject({ status: v.picklist(["aborted", "idle"]) });
-export type TxtbxAbortResult = v.InferOutput<typeof TxtbxAbortResultSchema>;
+export const TxtbxAbortResultSchema = readonlyObject({ status: z.enum(["aborted", "idle"]) });
+export type TxtbxAbortResult = z.infer<typeof TxtbxAbortResultSchema>;
 
 /** The inspection response from GET /snapshot (not the SSE snapshot). */
 export const TxtbxInspectionSchema = readonlyObject({
-  rootConversationId: v.string(),
-  cwd: v.string(),
+  rootConversationId: z.string(),
+  cwd: z.string(),
   coordinatorModel: ModelRefSchema,
   workerModel: ModelRefSchema,
   ledger: TxtbxLedgerSchema,
   liveTasks: nonnegativeInteger,
   queuedSubmissions: nonnegativeInteger,
   usage: JsonValueSchema,
-  partial: v.nullable(PartialTextSchema),
+  partial: PartialTextSchema.nullable(),
 });
-export type TxtbxInspection = v.InferOutput<typeof TxtbxInspectionSchema>;
+export type TxtbxInspection = z.infer<typeof TxtbxInspectionSchema>;
 
-export const HealthResponseSchema = readonlyObject({ ok: v.literal(true) });
-export type HealthResponse = v.InferOutput<typeof HealthResponseSchema>;
+export const HealthResponseSchema = readonlyObject({ ok: z.literal(true) });
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
-export const ErrorResponseSchema = readonlyObject({ error: v.string() });
-export type ErrorResponse = v.InferOutput<typeof ErrorResponseSchema>;
+export const ErrorResponseSchema = readonlyObject({ error: z.string() });
+export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
 
 // Internal contracts. These are not serialized by the daemon.
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";

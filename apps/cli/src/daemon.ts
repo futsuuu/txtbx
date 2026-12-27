@@ -362,7 +362,7 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
       if (!parsed.success) {
         throw new HttpError(400, "run requires a nonempty prompt and optional string requestId");
       }
-      const { prompt, requestId } = parsed.output;
+      const { prompt, requestId } = parsed.data;
       return runtime.run(prompt, requestId === undefined ? {} : { requestId });
     }
     case "abort":
@@ -373,7 +373,7 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
       if (!parsed.success) {
         throw new HttpError(400, "invoke requires a surfaceId, tool, and optional args object");
       }
-      const { surfaceId, tool, args } = parsed.output;
+      const { surfaceId, tool, args } = parsed.data;
       return runtime.invokeSurfaceTool(surfaceId, tool, args);
     }
     case "approve":
@@ -416,7 +416,7 @@ async function readJsonObject(request: IncomingMessage): Promise<JsonObject> {
   if (!parsed.success) {
     throw new HttpError(400, "request body must be a JSON object");
   }
-  return parsed.output;
+  return parsed.data;
 }
 
 function decodeId(encoded: string, kind: "approval" | "assignment"): string {

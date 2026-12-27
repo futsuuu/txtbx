@@ -1,5 +1,5 @@
-import { ValiError } from "valibot";
 import { describe, expect, it } from "vite-plus/test";
+import { ZodError } from "zod/v4";
 import {
   CapabilityResultSchema,
   EMPTY_LEDGER,
@@ -162,6 +162,22 @@ describe("ledger wire schemas", () => {
 });
 
 describe("timeline wire schemas", () => {
+  it("strips unknown fields from named variants but keeps shared opaque data intact", () => {
+    const shared = { future: true };
+    const value = { first: shared, second: shared };
+    const outcome = { status: "completed", invocationId: "i1", future: true, value };
+    const parsed = parseWire(CapabilityResultSchema, outcome);
+    expect(parsed).toEqual({ status: "completed", invocationId: "i1", value });
+    if (parsed.status === "completed") {
+      expect(parsed.value).toBe(value);
+    }
+    const item = { itemId: "i1", type: "invocation.result", capability: "demo.save" };
+    expect(parseWire(TimelineItemSchema, { ...item, result: outcome })).toEqual({
+      ...item,
+      result: { status: "completed", invocationId: "i1" },
+    });
+  });
+
   it("parses a root snapshot with a full ledger and every root item variant", () => {
     const snapshot = {
       ledger: {
@@ -238,9 +254,9 @@ describe("timeline wire schemas", () => {
       invocationId: "i1",
       value,
     });
-    expect(parsed.success && parsed.output.status).toBe("completed");
-    if (parsed.success && parsed.output.status === "completed") {
-      expect(parsed.output.value).toBe(value);
+    expect(parsed.success && parsed.data.status).toBe("completed");
+    if (parsed.success && parsed.data.status === "completed") {
+      expect(parsed.data.value).toBe(value);
     }
   });
 
@@ -248,8 +264,13 @@ describe("timeline wire schemas", () => {
     const value: Array<unknown> = [];
     value.push(value);
     const result = { status: "completed", invocationId: "i1", value };
-    expect(safeParseWire(CapabilityResultSchema, result).success).toBe(false);
-    expect(() => parseWire(CapabilityResultSchema, result)).toThrow(ValiError);
+    const parsed = safeParseWire(CapabilityResultSchema, result);
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error).toBeInstanceOf(ZodError);
+      expect(parsed.error.issues[0]?.path).toEqual(["value"]);
+    }
+    expect(() => parseWire(CapabilityResultSchema, result)).toThrow(ZodError);
   });
 
   it("validates text deltas and clears", () => {
