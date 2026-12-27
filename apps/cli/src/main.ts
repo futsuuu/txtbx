@@ -194,7 +194,7 @@ async function openRuntime(options: Options): Promise<TxtbxRuntime> {
   await mkdir(dirname(options.databasePath), { recursive: true });
   const storage = await openNodeSqliteStorage(options.databasePath);
   const models = options.fake
-    ? createScriptedDemoModels()
+    ? createScriptedDemoModels(options.command === "daemon" ? { tokensPerSecond: 140 } : {})
     : builtinModels({
         credentials: new FileCredentialStore(options.authPath),
         authContext: nodeAuthContext,

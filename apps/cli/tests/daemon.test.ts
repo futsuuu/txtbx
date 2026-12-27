@@ -1,19 +1,25 @@
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, mkdtemp, rm } from "node:fs/promises";
+import { Agent, get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
 import { DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
 import type { CapabilityPolicy } from "@txtbx/protocol";
 import {
   createMemoryStorage,
   createScriptedDemoModels,
   DEMO_MODEL,
+  openNodeSqliteStorage,
   openTxtbxRuntime,
 } from "@txtbx/runtime-pi";
-import type { TxtbxRuntime } from "@txtbx/runtime-pi";
-import { describe, expect, it } from "vite-plus/test";
+import type { Storage, TxtbxRuntime } from "@txtbx/runtime-pi";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { startDaemon } from "../src/daemon.ts";
 
 const runCli = promisify(execFile);
@@ -62,6 +68,13 @@ describe("txtbx daemon", () => {
       404,
       /unknown approval/,
     );
+    for (const path of ["events", "timeline"]) {
+      await expectHttpError(
+        fetch(`${daemon.url}/assignments/constructor/${path}`),
+        404,
+        /unknown assignment/,
+      );
+    }
     expect(await runtime.inspect()).toEqual(before);
   });
 
@@ -123,7 +136,7 @@ describe("txtbx daemon", () => {
     expect(Object.keys((await runtime.inspect()).ledger.assignments)).toHaveLength(1);
   });
 
-  it("streams a snapshot and mutation completions, executes on approval, and rejects without execution", async ({
+  it("streams timeline upserts, executes on approval, and rejects without execution", async ({
     onTestFinished,
   }) => {
     const { daemon, runtime } = await openDaemon(onTestFinished, {
@@ -151,15 +164,53 @@ describe("txtbx daemon", () => {
     expect(events.status).toBe(200);
     expect(events.headers.get("content-type")).toBe("text/event-stream");
     const nextEvent = eventReader(events);
-    expect(await nextEvent()).toEqual({ event: "snapshot", data: await runtime.inspect() });
+    const firstFrame = await nextEvent();
+    expect(firstFrame).toMatchObject({
+      event: "snapshot",
+      data: {
+        reset: false,
+        ledger: (await runtime.inspect()).ledger,
+        timeline: { events: [eventWithItem({ type: "surface", itemId: surface.id })] },
+      },
+    });
 
-    const run = await post(daemon.url, "/run", { prompt: "Inspect this workspace" });
-    expect(await nextEvent()).toEqual({ event: "run", data: await run.json() });
+    const run = post(daemon.url, "/run", { prompt: "Inspect this workspace" });
+    expect(await nextEvent()).toMatchObject({
+      event: "timeline",
+      data: eventWithItem({ type: "user.prompt", text: "Inspect this workspace" }),
+    });
+    const started = await nextEvent();
+    expect(started.data).toMatchObject(
+      eventWithItem({ type: "assignment", record: { status: "running" } }),
+    );
+    const finished = await nextEvent();
+    const [assignment] = Object.values((await runtime.inspect()).ledger.assignments);
+    expect(started.data).toMatchObject(eventWithItem({ itemId: assignment.assignment.id }));
+    expect(finished.data).toMatchObject(
+      eventWithItem({
+        type: "assignment",
+        itemId: assignment.assignment.id,
+        record: { status: "completed" },
+      }),
+    );
+    expect((await nextEvent()).data).toMatchObject(eventWithItem({ type: "surface" }));
+    expect((await nextDurableEvent(nextEvent)).data).toMatchObject(
+      eventWithItem({
+        type: "coordinator.message",
+        text: expect.stringContaining("Demo complete"),
+      }),
+    );
+    expect((await run).status).toBe(200);
 
     const invoke = () => post(daemon.url, "/invoke", { surfaceId: surface.id, tool: "list" });
     const first = await invoke();
     const [pending] = Object.values((await runtime.inspect()).ledger.approvals);
-    expect(await nextEvent()).toEqual({ event: "invoke", data: await first.json() });
+    expect((await nextEvent()).data).toMatchObject(
+      eventWithItem({ type: "approval", itemId: pending.id, record: pending }),
+    );
+    expect((await nextEvent()).data).toMatchObject(
+      eventWithItem({ type: "invocation.result", result: await first.json() }),
+    );
     const [approved, duplicate] = await Promise.all([
       post(daemon.url, `/approvals/${pending.id}/approve`),
       post(daemon.url, `/approvals/${pending.id}/approve`),
@@ -176,21 +227,39 @@ describe("txtbx daemon", () => {
         value: [expect.objectContaining({ status: "completed" })],
       },
     });
-    expect(await nextEvent()).toEqual({ event: "approve", data: approvedRecord });
-    expect(await nextEvent()).toEqual({ event: "approve", data: await duplicate.json() });
+    expect((await nextEvent()).data).toMatchObject(
+      eventWithItem({ type: "approval", itemId: pending.id, record: approvedRecord }),
+    );
+    expect((await nextEvent()).data).toMatchObject(
+      eventWithItem({
+        type: "invocation.result",
+        itemId: `invocation-${pending.invocation.id}`,
+        result: { status: "completed" },
+      }),
+    );
 
     const second = await invoke();
     const rejectedId = Object.values((await runtime.inspect()).ledger.approvals).find(
       (record) => record.status === "pending",
     )?.id;
     expect(rejectedId).toBeDefined();
-    expect(await nextEvent()).toEqual({ event: "invoke", data: await second.json() });
+    expect((await nextEvent()).data).toMatchObject(
+      eventWithItem({ type: "approval", itemId: rejectedId, record: { status: "pending" } }),
+    );
+    expect((await nextEvent()).data).toMatchObject(
+      eventWithItem({ type: "invocation.result", result: await second.json() }),
+    );
     const rejected = await post(daemon.url, `/approvals/${rejectedId}/reject`);
     expect(rejected.status).toBe(200);
     const rejectedRecord: unknown = await rejected.json();
     expect(rejectedRecord).toMatchObject({ status: "rejected", decidedAt: expect.any(String) });
     expect(rejectedRecord).not.toHaveProperty("result");
-    expect(await nextEvent()).toEqual({ event: "reject", data: rejectedRecord });
+    expect((await nextEvent()).data).toMatchObject(
+      eventWithItem({ type: "approval", itemId: rejectedId, record: rejectedRecord }),
+    );
+    expect((await nextEvent()).data).toMatchObject(
+      eventWithItem({ type: "invocation.result", result: { status: "denied" } }),
+    );
     await expectHttpError(
       post(daemon.url, `/approvals/${rejectedId}/approve`),
       409,
@@ -201,6 +270,424 @@ describe("txtbx daemon", () => {
       ledger: { approvals: { [pending.id]: approvedRecord, [rejectedId ?? ""]: rejectedRecord } },
     });
     controller.abort();
+  });
+
+  it("streams worker transcripts and reconciles live text on reconnect", async ({
+    onTestFinished,
+  }) => {
+    const { daemon, runtime } = await openDaemon(
+      onTestFinished,
+      undefined,
+      undefined,
+      createScriptedDemoModels({ tokensPerSecond: 90 }),
+    );
+    const root = await openEvents(daemon.url, onTestFinished);
+    const rootSnapshot = await root();
+    const run = post(daemon.url, "/run", { prompt: "Inspect this workspace" });
+    expect((await root()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
+    const started = await root();
+    expect(started.data).toMatchObject(
+      eventWithItem({ type: "assignment", record: { status: "running" } }),
+    );
+    const [assignmentId] = Object.keys((await runtime.inspect()).ledger.assignments);
+    const path = `/assignments/${assignmentId}`;
+    const worker = await openEvents(daemon.url, onTestFinished, undefined, `${path}/events`);
+    const workerSnapshot = await worker();
+    expect(workerSnapshot.data).toMatchObject({ assignmentId, partial: null });
+
+    let lastWorkerEvent = workerSnapshot;
+    let frame = await worker();
+    while (frame.event !== "text.delta") {
+      lastWorkerEvent = frame;
+      frame = await worker();
+    }
+    const workerDelta = readDelta(frame);
+    const workerAnswer = await nextDurableEvent(worker);
+    expect(workerAnswer.data).toMatchObject(
+      eventWithItem({
+        type: "worker.message",
+        itemId: workerDelta.itemId,
+        text: expect.stringContaining('"status":"completed"'),
+      }),
+    );
+    worker.abort();
+
+    const finished = await root();
+    expect(finished.data).toMatchObject(
+      eventWithItem({ type: "assignment", record: { status: "completed" } }),
+    );
+    const surface = await root();
+    expect(surface.data).toMatchObject(eventWithItem({ type: "surface" }));
+    const firstDelta = readDelta(await root());
+    expect(firstDelta.offset).toBe(0);
+    expect(firstDelta.delta.length).toBeGreaterThan(0);
+    root.abort();
+
+    const joined = await openEvents(daemon.url, onTestFinished);
+    const joinedSnapshot = await joined();
+    expect(joinedSnapshot.data).toMatchObject({
+      partial: { itemId: firstDelta.itemId, text: expect.stringMatching(/^Demo/) },
+    });
+    expect(await (await fetch(`${daemon.url}/snapshot`)).json()).toMatchObject({
+      partial: { itemId: firstDelta.itemId },
+    });
+    const resumed = await openEvents(daemon.url, onTestFinished, surface.id);
+    const baseline = readDelta(await resumed());
+    expect(baseline).toMatchObject({ itemId: firstDelta.itemId, offset: 0 });
+    const answer = await nextDurableEvent(resumed);
+    expect(answer.data).toMatchObject(
+      eventWithItem({
+        type: "coordinator.message",
+        itemId: firstDelta.itemId,
+        text: expect.stringContaining("Demo complete"),
+      }),
+    );
+    expect(await nextDurableEvent(joined)).toEqual(answer);
+    expect((await run).status).toBe(200);
+    joined.abort();
+    resumed.abort();
+
+    const late = await openEvents(daemon.url, onTestFinished, undefined, `${path}/events`);
+    const history = await late();
+    expect(history).toMatchObject({
+      id: workerAnswer.id,
+      data: {
+        partial: null,
+        timeline: {
+          events: [
+            eventWithItem({ type: "worker.prompt" }),
+            eventWithItem({
+              type: "worker.message",
+              toolCalls: [
+                expect.objectContaining({
+                  callId: expect.any(String),
+                  name: "read",
+                  arguments: { path: "README.md" },
+                }),
+              ],
+            }),
+            eventWithItem({
+              type: "worker.tool.result",
+              callId: expect.any(String),
+              name: "read",
+              text: expect.any(String),
+            }),
+            workerAnswer.data,
+          ],
+        },
+      },
+    });
+    late.abort();
+    const replay = await openEvents(
+      daemon.url,
+      onTestFinished,
+      lastWorkerEvent.id,
+      `${path}/events`,
+    );
+    expect(await replay()).toEqual(workerAnswer);
+    replay.abort();
+    const wrongScope = await openEvents(
+      daemon.url,
+      onTestFinished,
+      rootSnapshot.id,
+      `${path}/events`,
+    );
+    expect(await wrongScope()).toMatchObject({ event: "snapshot", data: { reset: true } });
+    wrongScope.abort();
+    const page = await fetch(`${daemon.url}${path}/timeline?before=${workerAnswer.id}`);
+    expect(await page.json()).toMatchObject({
+      hasMore: false,
+      events: [
+        eventWithItem({ type: "worker.prompt" }),
+        eventWithItem({ type: "worker.message" }),
+        eventWithItem({ type: "worker.tool.result" }),
+      ],
+    });
+    expect(await (await fetch(`${daemon.url}/timeline`)).json()).toMatchObject({
+      events: [
+        eventWithItem({ type: "user.prompt" }),
+        started.data,
+        finished.data,
+        surface.data,
+        answer.data,
+      ],
+    });
+  }, 10_000);
+
+  it("resumes only later events across SQLite reopen and resets invalid cursors", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-timeline-"));
+    const database = join(directory, "state.sqlite");
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const original = await openDaemon(
+      onTestFinished,
+      undefined,
+      await openNodeSqliteStorage(database),
+    );
+    let lastId: string;
+    try {
+      const first = await publish(original.runtime, "first");
+      const initial = await openEvents(original.daemon.url, onTestFinished);
+      const snapshot = await initial();
+      lastId = snapshot.id;
+      expect(snapshot).toMatchObject({
+        event: "snapshot",
+        data: { timeline: { events: [eventWithItem({ itemId: first.id })] } },
+      });
+      // Disconnect before the next commit; only the later event should replay.
+      initial.abort();
+      await publish(original.runtime, "missed");
+    } finally {
+      await original.close();
+    }
+
+    const { daemon, runtime } = await openDaemon(
+      onTestFinished,
+      undefined,
+      await openNodeSqliteStorage(database),
+    );
+    const resumed = await openEvents(daemon.url, onTestFinished, lastId);
+    const replay = await resumed();
+    expect(replay).toMatchObject({
+      event: "timeline",
+      data: eventWithItem({ artifact: { title: "missed" } }),
+    });
+    const [logId, lastSeq] = lastId.split(":");
+    const [resumedLogId, replaySeq] = replay.id.split(":");
+    expect(resumedLogId).toBe(logId);
+    expect(Number(replaySeq)).toBeGreaterThan(Number(lastSeq));
+
+    const live = await publish(runtime, "live");
+    const latest = await resumed();
+    expect(latest).toMatchObject({ event: "timeline", data: eventWithItem({ itemId: live.id }) });
+    expect(await (await fetch(`${daemon.url}/timeline?before=${latest.id}`)).json()).toMatchObject({
+      hasMore: false,
+      events: [eventWithItem({ artifact: { title: "first" } }), replay.data],
+    });
+    resumed.abort();
+
+    // A header overrides ?since= when both are provided, even if the query is invalid.
+    const caughtUp = await openEvents(
+      daemon.url,
+      onTestFinished,
+      latest.id,
+      "/events?since=garbage",
+    );
+    const next = await publish(runtime, "after catch-up");
+    expect(await caughtUp()).toMatchObject({
+      event: "timeline",
+      data: eventWithItem({ itemId: next.id }),
+    });
+    caughtUp.abort();
+
+    for (const invalid of [
+      "garbage",
+      `00000000-0000-0000-0000-000000000000:${lastSeq}`,
+      `${logId}:1`,
+      `${logId}:999999`,
+    ]) {
+      const reset = await openEvents(daemon.url, onTestFinished, invalid);
+      expect(await reset()).toMatchObject({ event: "snapshot", data: { reset: true } });
+      reset.abort();
+    }
+    const malformedQuery = await openEvents(
+      daemon.url,
+      onTestFinished,
+      undefined,
+      `/events?since=${encodeURIComponent(`${lastId}\n`)}`,
+    );
+    expect(await malformedQuery()).toMatchObject({ event: "snapshot", data: { reset: true } });
+    malformedQuery.abort();
+    await expectHttpError(
+      fetch(`${daemon.url}/timeline?before=garbage`),
+      400,
+      /invalid timeline cursor/,
+    );
+  });
+
+  it("resumes with ?since= and drains multiple batches before sending live text", async ({
+    onTestFinished,
+  }) => {
+    const { daemon, runtime, close } = await openDaemon(
+      onTestFinished,
+      undefined,
+      undefined,
+      longResponseModels(),
+    );
+    const initial = await openEvents(daemon.url, onTestFinished);
+    const empty = await initial();
+    expect(empty).toMatchObject({
+      event: "snapshot",
+      data: { cursor: { seq: 0 }, timeline: { events: [], hasMore: false, nextBefore: null } },
+    });
+    initial.abort();
+
+    const surfaces = [];
+    for (let i = 0; i < 55; i += 1) {
+      surfaces.push(await publish(runtime, `surface ${i}`));
+    }
+    const live = await openEvents(daemon.url, onTestFinished);
+    await live();
+    const run = runtime.run("Answer after the replay backlog").catch((error: unknown) => error);
+    onTestFinished(async () => {
+      await close();
+      await run;
+    });
+    const prompt = await live();
+    expect(prompt.data).toMatchObject(eventWithItem({ type: "user.prompt" }));
+    const delta = readDelta(await live());
+    live.abort();
+
+    const resumed = await openEvents(
+      daemon.url,
+      onTestFinished,
+      undefined,
+      `/events?since=${encodeURIComponent(empty.id)}`,
+    );
+    for (const surface of surfaces) {
+      expect(await resumed()).toMatchObject({
+        event: "timeline",
+        data: eventWithItem({ itemId: surface.id }),
+      });
+    }
+    expect(await resumed()).toEqual(prompt);
+    const baseline = readDelta(await resumed());
+    expect(baseline).toMatchObject({ itemId: delta.itemId, offset: 0 });
+    expect(readDelta(await resumed())).toMatchObject({
+      itemId: baseline.itemId,
+      offset: baseline.delta.length,
+    });
+    resumed.abort();
+  });
+
+  it("rechecks the log if an empty read races a new prompt and partial", async ({
+    onTestFinished,
+  }) => {
+    const { daemon, runtime, close } = await openDaemon(
+      onTestFinished,
+      undefined,
+      undefined,
+      longResponseModels(),
+    );
+    const empty = latch();
+    const release = latch();
+    const readAfter = runtime.timeline.readAfter.bind(runtime.timeline);
+    const spy = vi.spyOn(runtime.timeline, "readAfter").mockImplementationOnce(async (cursor) => {
+      const events = await readAfter(cursor);
+      empty.resolve();
+      await release.promise;
+      return events;
+    });
+    onTestFinished(() => {
+      release.resolve();
+      spy.mockRestore();
+    });
+    const events = await openEvents(daemon.url, onTestFinished);
+    expect((await events()).event).toBe("snapshot");
+    await empty.promise;
+
+    const run = runtime
+      .run("Prompt committed during an empty read")
+      .catch((error: unknown) => error);
+    onTestFinished(async () => {
+      await close();
+      await run;
+    });
+    await expect.poll(() => runtime.timeline.currentPartial()).not.toBeNull();
+    release.resolve();
+    expect(await events()).toMatchObject({
+      event: "timeline",
+      data: eventWithItem({ type: "user.prompt" }),
+    });
+    expect(readDelta(await events()).offset).toBe(0);
+    events.abort();
+  });
+
+  it("drops a blocked ordinary response after the shutdown grace period", async ({
+    onTestFinished,
+  }) => {
+    const shutdownGraceMs = 100;
+    const { daemon, runtime } = await openDaemon(onTestFinished, undefined, undefined, undefined, {
+      shutdownGraceMs,
+    });
+    const { started, release } = await blockInspection(runtime);
+    const request = fetch(`${daemon.url}/snapshot`, { signal: AbortSignal.timeout(2000) }).catch(
+      (error: unknown) => error,
+    );
+    try {
+      await started.promise;
+      const start = performance.now();
+      const closed = daemon.close();
+      expect(daemon.close()).toBe(closed);
+      // Keep the handler blocked until shutdown and the client both settle.
+      await closed;
+      expect(performance.now() - start).toBeGreaterThanOrEqual(shutdownGraceMs - 5);
+      expect(await request).toMatchObject({ cause: { code: "UND_ERR_SOCKET" } });
+    } finally {
+      release.resolve();
+    }
+  });
+
+  it("delivers an ordinary response that finishes within the shutdown grace period", async ({
+    onTestFinished,
+  }) => {
+    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const { started, release, snapshot } = await blockInspection(runtime);
+    const request = fetch(`${daemon.url}/snapshot`, { signal: AbortSignal.timeout(2000) });
+    await started.promise;
+    const closed = daemon.close();
+    release.resolve();
+    const response = await request;
+    expect(response.status).toBe(200);
+    expect(response.headers.get("connection")).toBe("close");
+    expect(await response.json()).toEqual(snapshot);
+    await closed;
+  });
+
+  it("closes an idle keep-alive connection without waiting for the grace period", async ({
+    onTestFinished,
+  }) => {
+    const { daemon } = await openDaemon(onTestFinished);
+    const agent = new Agent({ keepAlive: true });
+    onTestFinished(() => agent.destroy());
+    await new Promise<void>((resolve, reject) => {
+      agent.once("free", () => resolve());
+      get(`${daemon.url}/health`, { agent }, (response) => response.resume()).once("error", reject);
+    });
+    await daemon.close();
+  }, 2000);
+
+  it("closes worker SSE sockets without waiting for an in-flight assignment lookup", async ({
+    onTestFinished,
+  }) => {
+    const { daemon, runtime } = await openDaemon(onTestFinished);
+    await runtime.run("Create a worker");
+    const [assignmentId] = Object.keys((await runtime.inspect()).ledger.assignments);
+    const log = await runtime.workerTimeline(assignmentId);
+    assert(log !== undefined);
+    const subscribe = vi.spyOn(log, "subscribe");
+    const started = latch();
+    const release = latch();
+    const lookup = vi.spyOn(runtime, "workerTimeline").mockImplementation(async () => {
+      started.resolve();
+      await release.promise;
+      return log;
+    });
+    const request = fetch(`${daemon.url}/assignments/${assignmentId}/events`, {
+      signal: AbortSignal.timeout(2000),
+    }).catch((error: unknown) => error);
+    try {
+      await started.promise;
+      // Leave lookup blocked until both close() and the socket have settled.
+      await daemon.close();
+      expect(await request).toMatchObject({ cause: { code: "UND_ERR_SOCKET" } });
+    } finally {
+      release.resolve();
+      lookup.mockRestore();
+    }
+    await setImmediate();
+    expect(subscribe).not.toHaveBeenCalled();
   });
 
   it("routes CLI run, inspect, and invoke remotely without creating a local database", async ({
@@ -236,27 +723,67 @@ describe("txtbx daemon", () => {
 async function openDaemon(
   onFinish: (cleanup: () => Promise<void>) => void,
   policy: CapabilityPolicy = DEFAULT_CAPABILITY_POLICY,
+  storage: Storage = createMemoryStorage(),
+  models = createScriptedDemoModels(),
+  daemonOptions: Parameters<typeof startDaemon>[1] = {},
 ) {
   const runtime: TxtbxRuntime = await openTxtbxRuntime({
-    storage: createMemoryStorage(),
-    models: createScriptedDemoModels(),
+    storage,
+    models,
     cwd: process.cwd(),
     coordinatorModel: DEMO_MODEL,
     policy,
     resume: "on_run",
   });
-  const daemon = await startDaemon(runtime, { port: 0 }).catch(async (error: unknown) => {
-    await runtime.close();
-    throw error;
-  });
-  onFinish(async () => {
-    try {
-      await daemon.close();
-    } finally {
+  const daemon = await startDaemon(runtime, { port: 0, ...daemonOptions }).catch(
+    async (error: unknown) => {
       await runtime.close();
-    }
+      throw error;
+    },
+  );
+  let closing: Promise<void> | undefined;
+  const close = () =>
+    (closing ??= (async () => {
+      try {
+        await daemon.close();
+      } finally {
+        await runtime.close();
+      }
+    })());
+  onFinish(close);
+  return { daemon, runtime, close };
+}
+
+async function blockInspection(runtime: TxtbxRuntime) {
+  const snapshot = await runtime.inspect();
+  const started = latch();
+  const release = latch();
+  vi.spyOn(runtime, "inspect").mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return snapshot;
   });
-  return { daemon, runtime };
+  return { started, release, snapshot };
+}
+
+function longResponseModels() {
+  const faux = fauxProvider({
+    provider: DEMO_MODEL.provider,
+    tokensPerSecond: 300,
+    models: [{ id: DEMO_MODEL.modelId, name: "long response" }],
+  });
+  faux.setResponses([fauxAssistantMessage("word ".repeat(4000))]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  return models;
+}
+
+function latch() {
+  let resolve: (() => void) | undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve: () => resolve?.() };
 }
 
 function post(url: string, path: string, body?: object): Promise<Response> {
@@ -278,6 +805,55 @@ async function expectHttpError(
   expect(await response.json()).toEqual({ error: expect.stringMatching(error) });
 }
 
+function publish(runtime: TxtbxRuntime, title: string) {
+  return runtime.publishSurface({ format: "test", version: "1", title, payload: null });
+}
+
+function eventWithItem(item: object) {
+  return { item };
+}
+
+async function openEvents(
+  url: string,
+  onFinish: (cleanup: () => void) => void,
+  lastId?: string,
+  path = "/events",
+) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  onFinish(abort);
+  const response = await fetch(`${url}${path}`, {
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+    ...(lastId === undefined ? {} : { headers: { "Last-Event-ID": lastId } }),
+  });
+  expect(response.status).toBe(200);
+  return Object.assign(eventReader(response), { abort });
+}
+
+async function nextDurableEvent(next: ReturnType<typeof eventReader>) {
+  let frame = await next();
+  while (frame.id === "") {
+    frame = await next();
+  }
+  return frame;
+}
+
+function readDelta({ event, id, data }: Awaited<ReturnType<ReturnType<typeof eventReader>>>) {
+  expect(event).toBe("text.delta");
+  expect(id).toBe("");
+  assert(
+    typeof data === "object" &&
+      data !== null &&
+      "itemId" in data &&
+      typeof data.itemId === "string" &&
+      "offset" in data &&
+      typeof data.offset === "number" &&
+      "delta" in data &&
+      typeof data.delta === "string",
+  );
+  return { itemId: data.itemId, offset: data.offset, delta: data.delta };
+}
+
 function eventReader(response: Response) {
   const reader = response.body?.getReader();
   if (reader === undefined) {
@@ -296,8 +872,11 @@ function eventReader(response: Response) {
     const end = buffer.indexOf("\n\n");
     const frame = buffer.slice(0, end);
     buffer = buffer.slice(end + 2);
-    const [eventLine, dataLine] = frame.split("\n");
-    const data: unknown = JSON.parse(dataLine.slice("data: ".length));
-    return { event: eventLine.slice("event: ".length), data };
+    const [eventLine, ...lines] = frame.split("\n");
+    const id = lines.find((line) => line.startsWith("id: "))?.slice("id: ".length) ?? "";
+    const data: unknown = JSON.parse(
+      lines.find((line) => line.startsWith("data: "))?.slice("data: ".length) ?? "null",
+    );
+    return { event: eventLine.slice("event: ".length), id, data };
   };
 }

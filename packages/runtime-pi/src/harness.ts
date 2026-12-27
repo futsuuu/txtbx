@@ -29,11 +29,14 @@ import type {
   JsonObject,
   JsonValue,
   ModelRef,
+  PartialText,
   Principal,
   SurfaceArtifact,
   SurfaceArtifactInput,
   ThinkingLevel,
+  TimelineItem,
   TxtbxLedger,
+  WorkerTimelineItem,
 } from "@txtbx/protocol";
 import { LedgerDoc } from "./documents.ts";
 import {
@@ -44,6 +47,14 @@ import {
   PUBLISH_SURFACE_TOOL,
 } from "./extensions.ts";
 import { COORDINATOR_INSTRUCTIONS } from "./prompts.ts";
+import {
+  appendTimeline,
+  invocationResultItem,
+  openTimeline,
+  openWorkerTimeline,
+  trackPartials,
+} from "./timeline.ts";
+import type { TimelineLog } from "./timeline.ts";
 import { assistantEntryText, PiDurableWorkerProvider } from "./worker-provider.ts";
 
 export type TxtbxRuntimeOptions = {
@@ -78,6 +89,7 @@ export type TxtbxInspection = {
   readonly liveTasks: number;
   readonly queuedSubmissions: number;
   readonly usage: JsonValue;
+  readonly partial: PartialText | null;
 };
 
 export type ApprovalAction = "approve" | "reject";
@@ -98,6 +110,10 @@ export class SurfaceToolLookupError extends Error {
 export interface TxtbxRuntime {
   readonly harness: PiHarness;
   readonly root: Conversation;
+  readonly timeline: TimelineLog<TimelineItem, { ledger: TxtbxLedger }>;
+  workerTimeline(
+    assignmentId: string,
+  ): Promise<TimelineLog<WorkerTimelineItem, { assignmentId: string }> | undefined>;
   run(prompt: string, options?: { readonly requestId?: string }): Promise<TxtbxRunResult>;
   inspect(): Promise<TxtbxInspection>;
   publishSurface(input: SurfaceArtifactInput, principal?: Principal): Promise<SurfaceArtifact>;
@@ -159,6 +175,8 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         extensions: [coordinatorExtension],
         toolExecution: "parallel",
         afterFailedRun: "keep",
+        // Timeline text follows published progress; cap how long Pi batches it.
+        progress: { persistWithinMs: 250 },
       },
       env: ({ cwd: conversationCwd }) => new NodeExecutionEnv({ cwd: conversationCwd ?? cwd }),
       ...(options.onReport === undefined ? {} : { onReport: options.onReport }),
@@ -181,8 +199,10 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     maxTurns: options.coordinatorMaxTurns ?? 32,
   };
 
+  const readPartial = trackPartials(harness);
   const root = await harness.root(context, { agent: rootAgent });
   rootState.rootConversationId = root.id;
+  const timeline = await openTimeline(harness, root, readPartial);
   if (options.resume === undefined || options.resume === true) {
     await root.configure(rootAgent, context);
     harness.resume();
@@ -198,35 +218,50 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     ledger: TxtbxLedger,
   ): Promise<CapabilityResult> {
     const decision = decideSurfaceInvocation(invocation, ledger, policy);
-    if (decision.kind === "deny") {
-      return denied(invocation, decision.reason);
-    }
-    if (decision.kind === "allow") {
-      return executeSurfaceCapability(invocation, ledger);
-    }
-
-    const approval: ApprovalRecord = {
-      id: `approval-${invocation.id}`,
-      invocation,
-      status: "pending",
-      reason: decision.reason,
-      createdAt: now().toISOString(),
-    };
+    const approval: ApprovalRecord | undefined =
+      decision.kind === "approval_required"
+        ? {
+            id: `approval-${invocation.id}`,
+            invocation,
+            status: "pending",
+            reason: decision.reason,
+            createdAt: now().toISOString(),
+          }
+        : undefined;
+    const result: CapabilityResult =
+      approval !== undefined
+        ? {
+            status: "approval_required",
+            invocationId: invocation.id,
+            message: decision.reason,
+            approvalId: approval.id,
+          }
+        : decision.kind === "deny"
+          ? denied(invocation, decision.reason)
+          : executeSurfaceCapability(invocation, ledger);
     await root.commit(async (tx) => {
-      const draft = await tx.doc(LedgerDoc, root.id);
-      draft.approvals[approval.id] = approval;
+      if (approval !== undefined) {
+        const draft = await tx.doc(LedgerDoc, root.id);
+        draft.approvals[approval.id] = approval;
+        await appendTimeline(tx, root.id, {
+          type: "approval",
+          itemId: approval.id,
+          record: approval,
+        });
+      }
+      await appendTimeline(tx, root.id, invocationResultItem(invocation, result));
     }, context);
-    return {
-      status: "approval_required",
-      invocationId: invocation.id,
-      message: decision.reason,
-      approvalId: approval.id,
-    };
+    return result;
   }
 
   return {
     harness,
     root,
+    timeline,
+
+    workerTimeline(assignmentId) {
+      return openWorkerTimeline(harness, root, assignmentId, readPartial);
+    },
 
     async run(prompt, runOptions = {}) {
       if (options.resume === "on_run") {
@@ -273,6 +308,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         liveTasks: inspection.tasks.length,
         queuedSubmissions: inspection.submissions.length,
         usage: toJsonValue(usage),
+        partial: timeline.currentPartial(),
       };
     },
 
@@ -287,6 +323,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
           surfaces: Record<string, SurfaceArtifact>;
         };
         ledger.surfaces = { ...ledger.surfaces, [artifact.id]: artifact };
+        await appendTimeline(tx, root.id, { type: "surface", itemId: artifact.id, artifact });
       }, context);
       return artifact;
     },
@@ -346,6 +383,15 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
             : {}),
         };
         ledger.approvals[id] = resolved;
+        await appendTimeline(tx, root.id, { type: "approval", itemId: id, record: resolved });
+        await appendTimeline(
+          tx,
+          root.id,
+          invocationResultItem(
+            resolved.invocation,
+            resolved.result ?? denied(resolved.invocation, "approval rejected"),
+          ),
+        );
         return { status: "resolved", approval: resolved };
       }, context);
     },

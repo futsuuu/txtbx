@@ -5,8 +5,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { LiveDoc } from "@earendil-works/pi-durable";
 import { DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
 import {
+  createMemoryStorage,
   createScriptedDemoModels,
   DEMO_MODEL,
   openNodeSqliteStorage,
@@ -33,6 +35,14 @@ describe("txtbx Pi Durable runtime", () => {
       expect(assignments).toHaveLength(1);
       expect(assignments[0]?.status).toBe("completed");
       expect(assignments[0]?.assignment.capabilities).toEqual(["read", "bash"]);
+      const assignmentId = assignments[0].assignment.id;
+      const workerHistory = await (await runtime.workerTimeline(assignmentId))?.page();
+      expect(workerHistory?.events.map(({ item }) => item.type)).toEqual([
+        "worker.prompt",
+        "worker.message",
+        "worker.tool.result",
+        "worker.message",
+      ]);
 
       const surfaces = Object.values(result.ledger.surfaces);
       expect(surfaces).toHaveLength(1);
@@ -71,10 +81,143 @@ describe("txtbx Pi Durable runtime", () => {
       expect(Object.keys(inspection.ledger.assignments)).toHaveLength(1);
       expect(Object.keys(inspection.ledger.surfaces)).toHaveLength(1);
       expect(Object.values(inspection.ledger.approvals)[0]?.status).toBe("pending");
+      expect(await (await reopened.workerTimeline(assignmentId))?.page()).toEqual(workerHistory);
       await reopened.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it("keeps recovered generation text for Pi without presenting it as live", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-partial-"));
+    const databasePath = join(directory, "state.sqlite");
+    const open = async (word: string) => {
+      const faux = fauxProvider({
+        provider: DEMO_MODEL.provider,
+        tokensPerSecond: 300,
+        models: [{ id: DEMO_MODEL.modelId, name: "long response" }],
+      });
+      faux.setResponses([fauxAssistantMessage(`${word} `.repeat(4000))]);
+      const models = createModels();
+      models.setProvider(faux.provider);
+      return openTxtbxRuntime({
+        storage: await openNodeSqliteStorage(databasePath),
+        models,
+        cwd: directory,
+        coordinatorModel: DEMO_MODEL,
+        resume: "on_run",
+      });
+    };
+    const options = { requestId: "recover-me" };
+    try {
+      const original = await open("old");
+      const run = original.run("Stream a long response", options).catch((error: unknown) => error);
+      try {
+        await expect
+          .poll(() => original.timeline.currentPartial())
+          .toMatchObject({
+            text: expect.stringMatching(/^old/),
+          });
+      } finally {
+        await original.close();
+        await run;
+      }
+
+      const reopened = await open("new");
+      try {
+        const live = await reopened.harness.snapshot(LiveDoc, reopened.root.id, BACKGROUND_CONTEXT);
+        expect(live?.generation?.message?.content[0]).toMatchObject({
+          text: expect.stringMatching(/^old/),
+        });
+        expect((await reopened.inspect()).partial).toBeNull();
+        const snapshot = await reopened.timeline.subscribe(
+          undefined,
+          () => {},
+          () => {},
+        );
+        snapshot.close();
+        expect(snapshot.snapshot).toMatchObject({ reset: false, partial: null });
+        const resumed = await reopened.timeline.subscribe(
+          snapshot.cursor,
+          () => {},
+          () => {},
+        );
+        resumed.close();
+        expect(resumed.snapshot).toBeUndefined();
+        expect(reopened.timeline.currentPartial()).toBeNull();
+
+        // A write to a different part of the same document must not republish the old partial.
+        await reopened.root.commit(async (tx) => {
+          (await tx.doc(LiveDoc, reopened.root.id)).compactions = [];
+        }, BACKGROUND_CONTEXT);
+        expect(reopened.timeline.currentPartial()).toBeNull();
+
+        const recovery = reopened
+          .run("Stream a long response", options)
+          .catch((error: unknown) => error);
+        try {
+          await expect
+            .poll(() => reopened.timeline.currentPartial())
+            .toMatchObject({
+              text: expect.stringMatching(/^new/),
+            });
+        } finally {
+          await reopened.close();
+          await recovery;
+        }
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("pages backward in commit order and starts windows at prompts when feasible", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-history-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const runtime = await openTxtbxRuntime({
+      storage: createMemoryStorage(),
+      models: createScriptedDemoModels(),
+      cwd: directory,
+      coordinatorModel: DEMO_MODEL,
+    });
+    onTestFinished(() => runtime.close());
+    for (let i = 0; i < 55; i += 1) {
+      await runtime.publishSurface({
+        format: "test",
+        version: "1",
+        title: String(i),
+        payload: null,
+      });
+    }
+    await runtime.run("Inspect this workspace", { requestId: "history" });
+    await runtime.run("Duplicate prompt must not be logged", { requestId: "history" });
+
+    const recent = await runtime.timeline.page();
+    expect(recent?.events.map(({ item }) => item.type)).toEqual([
+      "user.prompt",
+      "assignment",
+      "assignment",
+      "surface",
+      "coordinator.message",
+    ]);
+    expect(recent?.nextBefore).toEqual(recent?.events[0]?.cursor);
+    const older = await runtime.timeline.page(recent?.nextBefore ?? undefined);
+    expect(older?.events).toHaveLength(50);
+    expect(older?.hasMore).toBe(true);
+    const oldest = await runtime.timeline.page(older?.nextBefore ?? undefined);
+    expect(oldest?.events).toHaveLength(5);
+    expect(oldest?.hasMore).toBe(false);
+    expect(oldest?.nextBefore).toBeNull();
+    const all = [...(oldest?.events ?? []), ...(older?.events ?? []), ...(recent?.events ?? [])];
+    const sequences = all.map(({ cursor }) => cursor.seq);
+    expect(sequences).toEqual([...new Set(sequences)].sort((a, b) => a - b));
+    expect(
+      all.slice(0, 55).map(({ item }) => item.type === "surface" && item.artifact.title),
+    ).toEqual(Array.from({ length: 55 }, (_, i) => String(i)));
   });
 
   it("confines worker file tools to the txtbx root, including through symlinks", async () => {

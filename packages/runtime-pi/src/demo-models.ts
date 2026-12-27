@@ -11,9 +11,12 @@ export const DEMO_MODEL: ModelRef = { provider: "faux", modelId: "txtbx-demo" };
  * It exercises coordinator -> worker -> surface publication -> synthesis
  * without credentials or network access.
  */
-export function createScriptedDemoModels(): Models {
+export function createScriptedDemoModels({
+  tokensPerSecond,
+}: { tokensPerSecond?: number } = {}): Models {
   const faux = fauxProvider({
     provider: DEMO_MODEL.provider,
+    ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
     models: [{ id: DEMO_MODEL.modelId, name: "txtbx demo", reasoning: true }],
   });
   faux.setResponses([
@@ -27,6 +30,7 @@ export function createScriptedDemoModels(): Models {
       }),
       { stopReason: "toolUse" },
     ),
+    fauxAssistantMessage(fauxToolCall("read", { path: "README.md" }), { stopReason: "toolUse" }),
     fauxAssistantMessage(
       JSON.stringify({
         status: "completed",
@@ -34,8 +38,7 @@ export function createScriptedDemoModels(): Models {
         evidence: [
           {
             kind: "observation",
-            summary:
-              "The scripted worker received an isolated assignment with read and bash capabilities.",
+            summary: "The scripted worker attempted to read README.md in its isolated assignment.",
             reference: "txtbx demo",
           },
         ],

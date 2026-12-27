@@ -2,23 +2,42 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isJsonValue } from "@txtbx/core";
-import type { JsonObject } from "@txtbx/protocol";
+import type {
+  JsonObject,
+  PartialText,
+  TextDelta,
+  TimelineCursor,
+  TimelineItem,
+  WorkerTimelineItem,
+} from "@txtbx/protocol";
 import { SurfaceToolLookupError } from "@txtbx/runtime-pi";
-import type { ApprovalAction, TxtbxRuntime } from "@txtbx/runtime-pi";
+import type { ApprovalAction, TimelineLog, TxtbxRuntime } from "@txtbx/runtime-pi";
 
 export const DEFAULT_DAEMON_HOST = "127.0.0.1";
 export const DEFAULT_DAEMON_PORT = 7337;
 const MAX_BODY_BYTES = 1024 * 1024;
-const MAX_BUFFERED_EVENT_BYTES = 1024 * 1024;
+const HEARTBEAT_MS = 15_000;
+const SHUTDOWN_GRACE_MS = 3000;
 
 type Mutation = { event: "run" | "invoke" } | { event: ApprovalAction; encodedApprovalId: string };
+type EventLog = TimelineLog<TimelineItem | WorkerTimelineItem, object>;
 
 export async function startDaemon(
   runtime: TxtbxRuntime,
-  { host = DEFAULT_DAEMON_HOST, port = DEFAULT_DAEMON_PORT } = {},
+  {
+    host = DEFAULT_DAEMON_HOST,
+    port = DEFAULT_DAEMON_PORT,
+    shutdownGraceMs = SHUTDOWN_GRACE_MS,
+  } = {},
 ): Promise<{ url: string; loopback: boolean; close(): Promise<void> }> {
-  const streams = new Map<ServerResponse, (frame: string) => void>();
+  const streams = new Set<ServerResponse>();
+  let closing: Promise<void> | undefined;
   const server = createServer((request, response) => {
+    // A request can still arrive on a socket that was active at shutdown.
+    if (closing !== undefined) {
+      response.writeHead(503, { Connection: "close" }).end();
+      return;
+    }
     void handleRequest(request, response);
   });
   server.listen(port, host);
@@ -32,18 +51,35 @@ export async function startDaemon(
     url: `http://${urlHost}:${address.port}`,
     loopback: address.address === "::1" || /^(?:::ffff:)?127\./.test(address.address),
     close() {
-      return new Promise((resolve, reject) => {
-        server.close((error) => (error === undefined ? resolve() : reject(error)));
-        for (const stream of streams.keys()) {
-          stream.end();
-        }
+      if (closing !== undefined) {
+        return closing;
+      }
+      closing = new Promise((resolve, reject) => {
+        // Bound the HTTP drain without cancelling durable work behind a response.
+        const deadline = setTimeout(() => server.closeAllConnections(), shutdownGraceMs);
+        // On supported Node versions this also closes idle keep-alive sockets.
+        server.close((error) => {
+          clearTimeout(deadline);
+          if (error === undefined) {
+            resolve();
+          } else {
+            reject(error);
+          }
+        });
       });
+      for (const stream of streams) {
+        stream.destroy();
+      }
+      return closing;
     },
   };
 
   async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const path = request.url?.split("?", 1)[0];
+    const url = request.url ?? "";
+    const path = url.split("?", 1)[0];
+    const query = url.slice(path.length + 1);
     const mutation = request.method === "POST" ? matchMutation(path) : undefined;
+    const timelineRoute = request.method === "GET" ? matchTimeline(path) : undefined;
     let status = 200;
     let json: string;
     try {
@@ -54,9 +90,25 @@ export async function startDaemon(
         body = { ok: true };
       } else if (request.method === "GET" && path === "/snapshot") {
         body = await runtime.inspect();
-      } else if (request.method === "GET" && path === "/events") {
-        await openEventStream(response);
-        return;
+      } else if (timelineRoute !== undefined) {
+        const { encodedAssignmentId } = timelineRoute;
+        const params = new URLSearchParams(query);
+        if (timelineRoute.kind === "events") {
+          const since = request.headers["last-event-id"] ?? params.get("since");
+          await openEventStream(
+            response,
+            encodedAssignmentId,
+            since === null ? undefined : decodeCursor(since),
+          );
+          return;
+        }
+        const log = await resolveTimeline(encodedAssignmentId);
+        const before = params.get("before");
+        const cursor = before === null ? undefined : decodeCursor(before);
+        body = cursor === null ? undefined : await log.page(cursor);
+        if (body === undefined) {
+          throw new HttpError(400, "invalid timeline cursor");
+        }
       } else {
         throw new HttpError(404, "unknown endpoint");
       }
@@ -78,49 +130,190 @@ export async function startDaemon(
     }
 
     if (!response.destroyed) {
-      response.writeHead(status, { "Content-Type": "application/json" });
-      response.end(json);
-    }
-    if (mutation !== undefined) {
-      const frame = eventFrame(mutation.event, json);
-      for (const send of streams.values()) {
-        send(frame);
+      if (response.headersSent) {
+        response.destroy();
+      } else {
+        if (closing !== undefined) {
+          response.setHeader("Connection", "close");
+        }
+        response.writeHead(status, { "Content-Type": "application/json" });
+        response.end(json);
       }
     }
   }
 
-  async function openEventStream(response: ServerResponse): Promise<void> {
-    // Buffer mutation events during inspection so the snapshot is always first.
-    let pending: Array<string> | undefined = [];
-    const remove = () => streams.delete(response);
-    streams.set(response, (frame) => {
-      if (pending !== undefined) {
-        pending.push(frame);
-      } else {
-        writeEvent(response, frame);
-      }
-    });
-    response.once("close", remove);
+  async function resolveTimeline(encodedAssignmentId: string | undefined): Promise<EventLog> {
+    if (encodedAssignmentId === undefined) {
+      return runtime.timeline;
+    }
+    const assignmentId = decodeId(encodedAssignmentId, "assignment");
+    const log = await runtime.workerTimeline(assignmentId);
+    if (log === undefined) {
+      throw new HttpError(404, `unknown assignment: ${assignmentId}`);
+    }
+    return log;
+  }
+
+  async function openEventStream(
+    response: ServerResponse,
+    encodedAssignmentId: string | undefined,
+    resume: TimelineCursor | null | undefined,
+  ): Promise<void> {
+    if (closing !== undefined || response.destroyed) {
+      response.destroy();
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    let unsubscribe: (() => void) | undefined;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let cursor: TimelineCursor | undefined;
+    let log: EventLog;
+    let sentPartial: PartialText | null = null;
+    let pending = false;
+    let pumping = false;
+    // Own the socket before worker lookup or subscription can yield to shutdown.
+    streams.add(response);
+    response.once("close", cleanup);
     try {
-      const snapshot = await runtime.inspect();
-      if (response.destroyed || response.writableEnded) {
+      log = await resolveTimeline(encodedAssignmentId);
+      if (!response.destroyed) {
+        await initialize();
+      }
+    } catch (error) {
+      cleanup();
+      if (!response.destroyed) {
+        throw error;
+      }
+    }
+
+    // No long-lived callback closes over the snapshot or subscription result.
+    async function initialize() {
+      const initial = await log.subscribe(resume, changed, () => response.destroy());
+      unsubscribe = initial.close;
+      if (response.destroyed) {
+        cleanup();
         return;
       }
-      const initial = eventFrame("snapshot", JSON.stringify(snapshot));
       response.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
       });
-      writeEvent(response, initial);
-      for (const frame of pending) {
-        writeEvent(response, frame);
+      response.flushHeaders();
+      if (initial.snapshot !== undefined) {
+        sentPartial = initial.snapshot.partial;
+        await write(eventFrame("snapshot", initial.snapshot, initial.cursor));
       }
-      pending = undefined;
-    } catch (error) {
-      remove();
-      throw error;
+      if (response.destroyed) {
+        return;
+      }
+      heartbeat = setInterval(() => {
+        if (!response.destroyed && !response.writableNeedDrain) {
+          response.write(": keep-alive\n\n");
+        }
+      }, HEARTBEAT_MS);
+      cursor = initial.cursor;
+      changed();
+    }
+
+    function cleanup() {
+      controller.abort();
+      unsubscribe?.();
+      unsubscribe = undefined;
+      clearInterval(heartbeat);
+      response.off("close", cleanup);
+      streams.delete(response);
+    }
+
+    function changed() {
+      pending = true;
+      const after = cursor;
+      if (!pumping && after !== undefined && !response.destroyed) {
+        pumping = true;
+        // Commit observers must not call back into the Session synchronously.
+        queueMicrotask(() => void pump(after));
+      }
+    }
+
+    async function pump(after: TimelineCursor) {
+      try {
+        // Replay and live delivery use the same bounded reads. A slow socket
+        // holds at most one batch, not an ever-growing queue of notifications.
+        while (!response.destroyed) {
+          pending = false;
+          const events = await log.readAfter(after);
+          for (const event of events) {
+            if (response.destroyed) {
+              return;
+            }
+            await write(eventFrame("timeline", event, event.cursor));
+            after = event.cursor;
+            if (event.item.itemId === sentPartial?.itemId) {
+              sentPartial = null;
+            }
+          }
+          // A short batch is not a fence: commits can land during reads or writes.
+          // Sample live text only after an empty read with no intervening notification.
+          if (events.length === 0 && !pending && !response.destroyed) {
+            await sendPartial();
+            if (!pending) {
+              return;
+            }
+          }
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          console.error("[txtbx daemon] event stream", error);
+          response.destroy();
+        }
+      } finally {
+        cursor = after;
+        pumping = false;
+      }
+    }
+
+    async function sendPartial() {
+      // Publish clear + replacement without yielding between them. A drain could
+      // outlast this partial and make a separately written delta obsolete.
+      const next = log.currentPartial();
+      let frames = "";
+      if (sentPartial !== null && sentPartial.itemId !== next?.itemId) {
+        frames = eventFrame("text.clear", { itemId: sentPartial.itemId });
+        sentPartial = null;
+      }
+      if (next !== null && next.text !== sentPartial?.text) {
+        const previousText = sentPartial?.text ?? "";
+        const offset = next.text.startsWith(previousText) ? previousText.length : 0;
+        const delta: TextDelta = { itemId: next.itemId, offset, delta: next.text.slice(offset) };
+        frames += eventFrame("text.delta", delta);
+        sentPartial = next;
+      }
+      if (frames !== "") {
+        await write(frames);
+      }
+    }
+
+    async function write(frame: string) {
+      if (!response.write(frame)) {
+        await once(response, "drain", { signal });
+      }
     }
   }
+}
+
+function matchTimeline(
+  path: string,
+): { kind: "timeline" | "events"; encodedAssignmentId?: string } | undefined {
+  if (path === "/events" || path === "/timeline") {
+    return { kind: path === "/events" ? "events" : "timeline" };
+  }
+  const [, encodedAssignmentId, kind] =
+    /^\/assignments\/([^/]+)\/(events|timeline)$/.exec(path) ?? [];
+  if (encodedAssignmentId !== undefined && (kind === "events" || kind === "timeline")) {
+    return { kind, encodedAssignmentId };
+  }
+  return undefined;
 }
 
 function matchMutation(path: string | undefined): Mutation | undefined {
@@ -157,7 +350,7 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
     }
     case "approve":
     case "reject": {
-      const id = decodeApprovalId(mutation.encodedApprovalId);
+      const id = decodeId(mutation.encodedApprovalId, "approval");
       const resolution = await runtime.resolveApproval(id, mutation.event);
       if (resolution.status === "resolved") {
         return resolution.approval;
@@ -204,29 +397,33 @@ function isNonemptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function decodeApprovalId(encoded: string): string {
+function decodeId(encoded: string, kind: "approval" | "assignment"): string {
   try {
     return decodeURIComponent(encoded);
   } catch (error) {
     if (!(error instanceof URIError)) {
       throw error;
     }
-    throw new HttpError(400, "invalid approval ID");
+    throw new HttpError(400, `invalid ${kind} ID`);
   }
 }
 
-function eventFrame(event: string, json: string): string {
-  return `event: ${event}\ndata: ${json}\n\n`;
+function eventFrame(event: string, data: unknown, cursor?: TimelineCursor): string {
+  const id = cursor === undefined ? "" : `id: ${cursor.logId}:${cursor.seq}\n`;
+  return `event: ${event}\n${id}data: ${JSON.stringify(data)}\n\n`;
 }
 
-function writeEvent(response: ServerResponse, frame: string): void {
-  if (!response.destroyed && !response.writableEnded) {
-    if (response.writableLength > MAX_BUFFERED_EVENT_BYTES) {
-      response.destroy();
-    } else {
-      response.write(frame);
-    }
+function decodeCursor(value: string | ReadonlyArray<string>): TimelineCursor | null {
+  if (typeof value !== "string") {
+    return null;
   }
+  const match = /^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):(0|[1-9]\d*)$/.exec(value);
+  if (match === null) {
+    return null;
+  }
+  const [, logId, rawSeq] = match;
+  const seq = Number(rawSeq);
+  return Number.isSafeInteger(seq) ? { logId, seq } : null;
 }
 
 class HttpError extends Error {

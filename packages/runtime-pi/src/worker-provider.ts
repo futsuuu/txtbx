@@ -12,6 +12,7 @@ import type {
 } from "@txtbx/protocol";
 import { AssignmentDoc, LedgerDoc } from "./documents.ts";
 import { WORKER_INSTRUCTIONS } from "./prompts.ts";
+import { appendTimeline, initializeTimeline } from "./timeline.ts";
 
 export type PiWorkerHost = {
   readonly api: ToolExecutionApi;
@@ -74,6 +75,7 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
         maxTurns: assignment.maxTurns,
       });
 
+      await initializeTimeline(tx, created.id);
       const assignmentDocument = await tx.doc(AssignmentDoc, created.id);
       assignmentDocument.assignment = assignment;
       assignmentDocument.status = "running";
@@ -81,16 +83,19 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
       const ledger = (await tx.doc(LedgerDoc, rootConversationId)) as {
         assignments: Record<string, AssignmentRecord>;
       };
-      ledger.assignments = {
-        ...ledger.assignments,
-        [assignment.id]: {
-          assignment,
-          status: "running",
-          parentConversationId: String(api.conversationId),
-          workerConversationId: String(created.id),
-          updatedAt: now().toISOString(),
-        },
+      const record: AssignmentRecord = {
+        assignment,
+        status: "running",
+        parentConversationId: String(api.conversationId),
+        workerConversationId: String(created.id),
+        updatedAt: now().toISOString(),
       };
+      ledger.assignments = { ...ledger.assignments, [assignment.id]: record };
+      await appendTimeline(tx, rootConversationId, {
+        type: "assignment",
+        itemId: assignment.id,
+        record,
+      });
       return created.id;
     }, context);
 
@@ -141,30 +146,34 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
       };
     }
 
-    await api.commit(async (tx) => {
-      const assignmentDocument = await tx.doc(AssignmentDoc, childConversationId);
-      assignmentDocument.assignment = assignment;
-      assignmentDocument.status = report.status;
-      assignmentDocument.report = report;
-
+    return api.commit(async (tx) => {
       const ledger = (await tx.doc(LedgerDoc, rootConversationId)) as {
         assignments: Record<string, AssignmentRecord>;
       };
       const previous = ledger.assignments[assignment.id];
-      ledger.assignments = {
-        ...ledger.assignments,
-        [assignment.id]: {
-          assignment,
-          status: report.status,
-          parentConversationId: previous?.parentConversationId ?? String(api.conversationId),
-          workerConversationId: String(childConversationId),
-          report,
-          updatedAt: now().toISOString(),
-        },
+      if (previous?.report !== undefined) {
+        return previous.report;
+      }
+      const record: AssignmentRecord = {
+        assignment: previous?.assignment ?? assignment,
+        status: report.status,
+        parentConversationId: previous?.parentConversationId ?? String(api.conversationId),
+        workerConversationId: String(childConversationId),
+        report,
+        updatedAt: now().toISOString(),
       };
+      const assignmentDocument = await tx.doc(AssignmentDoc, childConversationId);
+      assignmentDocument.assignment = record.assignment;
+      assignmentDocument.status = report.status;
+      assignmentDocument.report = report;
+      ledger.assignments = { ...ledger.assignments, [assignment.id]: record };
+      await appendTimeline(tx, rootConversationId, {
+        type: "assignment",
+        itemId: assignment.id,
+        record,
+      });
+      return report;
     }, context);
-
-    return report;
   }
 }
 

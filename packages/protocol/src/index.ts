@@ -167,6 +167,82 @@ export type TxtbxLedger = {
   readonly approvals: { [id: string]: ApprovalRecord };
 };
 
+export type TimelineCursor = {
+  readonly logId: string;
+  readonly seq: number;
+};
+
+/** Each event replaces the previous version of its item, if any. */
+export type TimelineItem = { readonly itemId: string } & (
+  | { readonly type: "user.prompt" | "coordinator.message"; readonly text: string }
+  | { readonly type: "assignment"; readonly record: AssignmentRecord }
+  | { readonly type: "surface"; readonly artifact: SurfaceArtifact }
+  | { readonly type: "approval"; readonly record: ApprovalRecord }
+  | {
+      readonly type: "invocation.result";
+      readonly capability: string;
+      readonly result:
+        | Omit<Extract<CapabilityResult, { status: "completed" }>, "value">
+        | Exclude<CapabilityResult, { status: "completed" }>;
+    }
+);
+
+export type WorkerTimelineItem = { readonly itemId: string } & (
+  | { readonly type: "worker.prompt"; readonly text: string }
+  | {
+      readonly type: "worker.message";
+      readonly text: string;
+      readonly outcome: "completed" | "aborted" | "error";
+      readonly toolCalls: ReadonlyArray<{
+        readonly callId: string;
+        readonly name: string;
+        readonly arguments: JsonObject;
+      }>;
+    }
+  | {
+      readonly type: "worker.tool.result";
+      readonly callId: string;
+      readonly name: string;
+      readonly text: string;
+      readonly isError: boolean;
+    }
+);
+
+export type TimelineEvent<Item = TimelineItem> = {
+  readonly cursor: TimelineCursor;
+  readonly item: Item;
+};
+
+export type TimelinePage<Item = TimelineItem> = {
+  readonly events: ReadonlyArray<TimelineEvent<Item>>;
+  readonly hasMore: boolean;
+  readonly nextBefore: TimelineCursor | null;
+};
+
+export type PartialText = {
+  readonly itemId: string;
+  readonly text: string;
+};
+
+export type TextDelta = {
+  readonly itemId: string;
+  /** Replace text from this UTF-16 offset onward. */
+  readonly offset: number;
+  readonly delta: string;
+};
+
+export type StreamSnapshot<Item> = {
+  readonly timeline: TimelinePage<Item>;
+  readonly cursor: TimelineCursor;
+  readonly reset: boolean;
+  readonly partial: PartialText | null;
+};
+
+export type TimelineSnapshot = StreamSnapshot<TimelineItem> & { readonly ledger: TxtbxLedger };
+export type WorkerTimelineSnapshot = StreamSnapshot<WorkerTimelineItem> & {
+  readonly assignmentId: string;
+};
+
 export const EMPTY_LEDGER: TxtbxLedger = {
   version: 1,
   assignments: {},

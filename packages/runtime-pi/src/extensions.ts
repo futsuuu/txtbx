@@ -15,6 +15,7 @@ import {
 import { TOOL_CAPABILITIES } from "@txtbx/protocol";
 import type { CapabilityPolicy, ModelRef, SurfaceArtifact, WorkerReport } from "@txtbx/protocol";
 import { AssignmentDoc, LedgerDoc } from "./documents.ts";
+import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
 
 export const DELEGATE_WORKER_TOOL = "delegate_worker";
@@ -143,6 +144,11 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
           },
         );
         ledger.surfaces = { ...ledger.surfaces, [id]: created };
+        await appendTimeline(tx, rootConversationId, {
+          type: "surface",
+          itemId: id,
+          artifact: created,
+        });
         return created;
       }, context);
       return {
