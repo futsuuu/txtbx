@@ -19,7 +19,9 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const HEARTBEAT_MS = 15_000;
 const SHUTDOWN_GRACE_MS = 3000;
 
-type Mutation = { event: "run" | "invoke" } | { event: ApprovalAction; encodedApprovalId: string };
+type Mutation =
+  | { event: "run" | "invoke" | "abort" }
+  | { event: ApprovalAction; encodedApprovalId: string };
 type EventLog = TimelineLog<TimelineItem | WorkerTimelineItem, object>;
 
 export async function startDaemon(
@@ -320,6 +322,9 @@ function matchMutation(path: string | undefined): Mutation | undefined {
   if (path === "/run" || path === "/invoke") {
     return { event: path === "/run" ? "run" : "invoke" };
   }
+  if (path === "/abort") {
+    return { event: "abort" };
+  }
   const [, encodedApprovalId, action] =
     /^\/approvals\/([^/]+)\/(approve|reject)$/.exec(path ?? "") ?? [];
   if (encodedApprovalId !== undefined && (action === "approve" || action === "reject")) {
@@ -337,6 +342,9 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
       }
       return runtime.run(prompt, requestId === undefined ? {} : { requestId });
     }
+    case "abort":
+      request.resume();
+      return runtime.abort();
     case "invoke": {
       const { surfaceId, tool, args } = await readJsonObject(request);
       if (

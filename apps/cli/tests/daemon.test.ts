@@ -7,13 +7,14 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
 import type { CapabilityPolicy } from "@txtbx/protocol";
 import {
   createMemoryStorage,
   createScriptedDemoModels,
+  DELEGATE_WORKER_TOOL,
   DEMO_MODEL,
   openNodeSqliteStorage,
   openTxtbxRuntime,
@@ -76,6 +77,170 @@ describe("txtbx daemon", () => {
       );
     }
     expect(await runtime.inspect()).toEqual(before);
+  });
+
+  it("aborts while idle without waking Pi or writing timeline items", async ({
+    onTestFinished,
+  }) => {
+    const { daemon, runtime } = await openDaemon(onTestFinished);
+    await expectAbort(daemon.url, "idle");
+    expect(await fetch(`${daemon.url}/abort`)).toMatchObject({ status: 404 });
+    expect(await runtime.timeline.page()).toMatchObject({ events: [] });
+    expect(runtime.harness.wake().active).toBe(false);
+  });
+
+  it("aborts coordinator text, withdraws queued runs, and accepts a fresh run after reopening", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-abort-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const openStorage = () => openNodeSqliteStorage(join(directory, "state.sqlite"));
+    const original = await openDaemon(
+      onTestFinished,
+      undefined,
+      await openStorage(),
+      longResponseModels(),
+    );
+    const { daemon, runtime } = original;
+    const events = await openEvents(daemon.url, onTestFinished);
+    expect((await events()).event).toBe("snapshot");
+    const run = post(daemon.url, "/run", {
+      prompt: "Please abort this turn",
+      requestId: "aborted-turn",
+    });
+    expect((await events()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
+    const partial = readDelta(await events());
+    const queued = post(daemon.url, "/run", { prompt: "Do not place this queued prompt" });
+    await expect.poll(async () => (await runtime.inspect()).queuedSubmissions).toBe(2);
+
+    await expectAbort(daemon.url, "aborted");
+    for (const response of await Promise.all([run, queued])) {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        status: "unanswered",
+        reason: "aborted",
+        answer: "",
+      });
+    }
+    let cleared = false;
+    let ended = false;
+    while (!cleared || !ended) {
+      const frame = await events();
+      if (frame.event === "text.clear") {
+        expect(frame.data).toEqual({ itemId: partial.itemId });
+        cleared = true;
+      } else if (frame.event === "timeline") {
+        expect(frame.data).toMatchObject(eventWithItem({ type: "run.aborted" }));
+        ended = true;
+      }
+    }
+    await expectAbort(daemon.url, "idle");
+    const history = await runtime.timeline.page();
+    events.abort();
+    await original.close();
+
+    const reopened = await openDaemon(
+      onTestFinished,
+      undefined,
+      await openStorage(),
+      longResponseModels([fauxAssistantMessage("Fresh answer after restart")]),
+    );
+    expect(await reopened.runtime.inspect()).toMatchObject({
+      liveTasks: 0,
+      queuedSubmissions: 0,
+      partial: null,
+    });
+    expect(await reopened.runtime.timeline.page()).toEqual(history);
+    const duplicate = await post(reopened.daemon.url, "/run", {
+      prompt: "Please abort this turn",
+      requestId: "aborted-turn",
+    });
+    expect(await duplicate.json()).toMatchObject({ status: "unanswered", reason: "aborted" });
+    const fresh = await post(reopened.daemon.url, "/run", { prompt: "New prompt after restart" });
+    expect(await fresh.json()).toMatchObject({
+      status: "done",
+      answer: "Fresh answer after restart",
+    });
+  });
+
+  it("cascades abort to a streaming worker, records its failure, and runs again without restarting", async ({
+    onTestFinished,
+  }) => {
+    const { daemon, runtime } = await openDaemon(
+      onTestFinished,
+      undefined,
+      undefined,
+      longResponseModels([
+        fauxAssistantMessage(
+          fauxToolCall(DELEGATE_WORKER_TOOL, { objective: "Start a slow worker" }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("word ".repeat(4000)),
+        fauxAssistantMessage("Fresh answer in the same daemon"),
+      ]),
+    );
+    const root = await openEvents(daemon.url, onTestFinished);
+    await root();
+    const run = post(daemon.url, "/run", { prompt: "Delegate and wait" });
+    expect((await root()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
+    expect((await root()).data).toMatchObject(
+      eventWithItem({ type: "assignment", record: { status: "running" } }),
+    );
+    const [id] = Object.keys((await runtime.inspect()).ledger.assignments);
+    const worker = await openEvents(
+      daemon.url,
+      onTestFinished,
+      undefined,
+      `/assignments/${id}/events`,
+    );
+    const snapshot = await worker();
+    assert(
+      typeof snapshot.data === "object" && snapshot.data !== null && "partial" in snapshot.data,
+    );
+    let partial = snapshot.data.partial;
+    if (partial === null) {
+      let frame = await worker();
+      while (frame.event !== "text.delta") {
+        frame = await worker();
+      }
+      partial = readDelta(frame);
+    }
+    assert(typeof partial === "object" && partial !== null && "itemId" in partial);
+
+    await expectAbort(daemon.url, "aborted");
+    expect(await (await run).json()).toMatchObject({
+      status: "unanswered",
+      reason: "aborted",
+      ledger: { assignments: { [id]: { status: "failed", error: "aborted" } } },
+    });
+    expect((await nextDurableEvent(root)).data).toMatchObject(
+      eventWithItem({
+        type: "assignment",
+        itemId: id,
+        record: { status: "failed", error: "aborted" },
+      }),
+    );
+    expect((await nextDurableEvent(root)).data).toMatchObject(
+      eventWithItem({ type: "run.aborted" }),
+    );
+    let frame = await worker();
+    while (frame.event !== "text.clear") {
+      frame = await worker();
+    }
+    expect(frame.data).toEqual({ itemId: partial.itemId });
+    expect(await runtime.inspect()).toMatchObject({
+      liveTasks: 0,
+      queuedSubmissions: 0,
+      partial: null,
+    });
+    worker.abort();
+    root.abort();
+
+    const fresh = await post(daemon.url, "/run", { prompt: "New prompt without restart" });
+    expect(await fresh.json()).toMatchObject({
+      status: "done",
+      answer: "Fresh answer in the same daemon",
+    });
   });
 
   it("uses the stored surface principal and reports a missing executor on approval", async ({
@@ -690,7 +855,7 @@ describe("txtbx daemon", () => {
     expect(subscribe).not.toHaveBeenCalled();
   });
 
-  it("routes CLI run, inspect, and invoke remotely without creating a local database", async ({
+  it("routes CLI run, abort, inspect, and invoke remotely without creating a local database", async ({
     onTestFinished,
   }) => {
     const { daemon, runtime } = await openDaemon(onTestFinished);
@@ -706,6 +871,8 @@ describe("txtbx daemon", () => {
       "http://127.0.0.1:1",
     );
     expect(JSON.parse(run.stdout)).toMatchObject({ status: "done" });
+    const abort = await cli(["abort"], daemon.url);
+    expect(JSON.parse(abort.stdout)).toEqual({ status: "idle" });
     const inspection = await cli(["inspect"], daemon.url);
     expect(JSON.parse(inspection.stdout)).toEqual(await runtime.inspect());
     const surface = Object.values((await runtime.inspect()).ledger.surfaces)[0];
@@ -766,13 +933,13 @@ async function blockInspection(runtime: TxtbxRuntime) {
   return { started, release, snapshot };
 }
 
-function longResponseModels() {
+function longResponseModels(responses = [fauxAssistantMessage("word ".repeat(4000))]) {
   const faux = fauxProvider({
     provider: DEMO_MODEL.provider,
     tokensPerSecond: 300,
     models: [{ id: DEMO_MODEL.modelId, name: "long response" }],
   });
-  faux.setResponses([fauxAssistantMessage("word ".repeat(4000))]);
+  faux.setResponses(responses);
   const models = createModels();
   models.setProvider(faux.provider);
   return models;
@@ -793,6 +960,12 @@ function post(url: string, path: string, body?: object): Promise<Response> {
       ? {}
       : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
+}
+
+async function expectAbort(url: string, status: "aborted" | "idle"): Promise<void> {
+  const response = await post(url, "/abort");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status });
 }
 
 async function expectHttpError(

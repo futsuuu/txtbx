@@ -22,7 +22,7 @@ import { createDaemonClient } from "./daemon-client.ts";
 import type { TxtbxClient } from "./daemon-client.ts";
 
 type Options = {
-  command: "run" | "inspect" | "invoke" | "daemon" | "help";
+  command: "run" | "abort" | "inspect" | "invoke" | "daemon" | "help";
   host: string;
   port: number;
   daemonUrl?: string;
@@ -65,6 +65,10 @@ async function main(argv: Array<string>): Promise<number> {
   const daemonUrl = options.daemonUrl ?? process.env.TXTBX_DAEMON_URL;
   if (options.command !== "daemon" && daemonUrl !== undefined) {
     return runClientCommand(options, createDaemonClient(daemonUrl), `daemon=${daemonUrl}`);
+  }
+
+  if (options.command === "abort") {
+    throw new UsageError("abort requires --daemon-url or TXTBX_DAEMON_URL");
   }
 
   const runtime = await openRuntime(options);
@@ -137,6 +141,16 @@ async function runClientCommand(
     return result.status === "done" ? 0 : 1;
   }
 
+  if (options.command === "abort") {
+    const result = await client.abort();
+    if (options.json) {
+      printJson(result);
+    } else {
+      process.stdout.write(result.status === "aborted" ? "Aborted.\n" : "Nothing was running.\n");
+    }
+    return 0;
+  }
+
   if (options.command === "inspect") {
     const inspection = await client.inspect();
     if (options.json) {
@@ -172,6 +186,7 @@ async function runClientCommand(
 function localClient(runtime: TxtbxRuntime): TxtbxClient {
   return {
     run: (prompt, options) => runtime.run(prompt, options),
+    abort: () => runtime.abort(),
     inspect: () => runtime.inspect(),
     async invoke(surfaceId, toolName, args) {
       const inspection = await runtime.inspect();
@@ -234,7 +249,13 @@ function parseOptions(argv: Array<string>): Options {
   }
   let command: Options["command"] = "run";
   const first = args[0];
-  if (first === "run" || first === "inspect" || first === "invoke" || first === "daemon") {
+  if (
+    first === "run" ||
+    first === "abort" ||
+    first === "inspect" ||
+    first === "invoke" ||
+    first === "daemon"
+  ) {
     command = first;
     args.shift();
   } else if (first === "help" || first === "--help" || first === "-h") {
@@ -406,12 +427,13 @@ function helpText(): string {
 
 Usage:
   txtbx run [options] <prompt>
+  txtbx abort --daemon-url <url> [--json]
   txtbx inspect [options]
   txtbx invoke --surface <id> --tool <name> [--args '<json>'] [options]
   txtbx daemon [--host <addr>] [--port <n>] [options]
 
 Options:
-  --daemon-url <url>       Use a daemon for run/inspect/invoke (or TXTBX_DAEMON_URL)
+  --daemon-url <url>       Use a daemon for run/abort/inspect/invoke (or TXTBX_DAEMON_URL)
   --host <addr>            Daemon bind address (default: ${DEFAULT_DAEMON_HOST})
   --port <n>               Daemon port (default: ${DEFAULT_DAEMON_PORT})
   --cwd <dir>              Worker root directory (default: current directory)

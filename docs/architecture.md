@@ -17,8 +17,14 @@ runtime spine (conversations, tasks, documents, recovery).
 - **Execution.** Pi Durable's `ExecutionEnv` is built per conversation from
   its cwd (`NodeExecutionEnv` for now).
 - **Daemon.** One process owns SQLite and serves CLI or UI clients over HTTP.
-  `GET /health` checks liveness, `GET /snapshot` inspects state, and only
-  `POST /run` resumes work. `POST /invoke` uses the stored surface binding.
+  `GET /health` checks liveness and `GET /snapshot` inspects state.
+  `POST /run` submits a prompt and may resume unfinished durable work.
+  `POST /abort` takes no body. It uses Pi Durable's conversation abort to
+  stop the coordinator and its owned workers, and withdraw queued prompts.
+  It returns `200` with `{"status":"aborted"}` after cancellation settles,
+  or `{"status":"idle"}` if nothing was stopped. Cancelled `/run` requests
+  return `unanswered` with reason `aborted`; they are not resumed by a new
+  prompt or after restart. `POST /invoke` uses the stored surface binding.
   Timeline delivery uses SSE; commands stay on HTTP.
 
 ## Timeline delivery
@@ -27,6 +33,9 @@ The ledger holds current assignments, surfaces, and approvals. An append-only
 UI timeline projects root prompts and coordinator text from durable messages;
 assignment, surface, and approval entries are written in the same commits as
 ledger changes. Invocation entries record outcomes without query payloads.
+An aborted turn emits a durable `run.aborted` item. Still-running assignments
+are upserted as `failed` with `error: "aborted"`. Live coordinator and worker
+partials are removed via `text.clear`.
 
 - `GET /events` starts with a `snapshot` carrying `{ ledger, timeline, cursor,
   reset, partial }`, then sends `timeline` events newer than the snapshot cursor.

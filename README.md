@@ -35,6 +35,16 @@ State defaults to `<cwd>/.txtbx/state.sqlite` (`--db` to change).
 resume pending work. `--read-only` grants workers only `read`, confined to
 the txtbx root; it is not a sandbox.
 
+## Daemon API
+
+- `GET /health`, `GET /snapshot` — liveness and current state.
+- `POST /run`, `POST /invoke` — submit a prompt or invoke a bound surface tool.
+- `POST /abort` — stop the current run and its workers. No request body is
+  needed; returns `200` with `{"status":"aborted"}` or `{"status":"idle"}`.
+  CLI: `txtbx abort --daemon-url http://127.0.0.1:7337`.
+- `GET /events`, `GET /timeline` — live updates and history. See
+  [architecture](docs/architecture.md) for worker streams and approvals.
+
 ## Packages
 
 - `@txtbx/protocol` — contracts and ports. No Pi or OpenUI types.

@@ -17,6 +17,18 @@ export const LedgerDoc = defineDoc<TxtbxLedger>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 32,
 });
 
+// The live run failure is replaced by the next run. Remember which abort we
+// already projected so reopening before that run does not duplicate events.
+export const AbortProjectionDoc = defineDoc<{ taskId?: number }>({
+  kind: "txtbx.abort-projection",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
+  checkpointWhen: () => true,
+});
+
 export type AssignmentDocument = {
   assignment?: WorkerAssignment;
   status?: AssignmentStatus;

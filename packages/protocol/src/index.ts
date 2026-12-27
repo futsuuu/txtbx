@@ -175,6 +175,7 @@ export type TimelineCursor = {
 /** Each event replaces the previous version of its item, if any. */
 export type TimelineItem = { readonly itemId: string } & (
   | { readonly type: "user.prompt" | "coordinator.message"; readonly text: string }
+  | { readonly type: "run.aborted" }
   | { readonly type: "assignment"; readonly record: AssignmentRecord }
   | { readonly type: "surface"; readonly artifact: SurfaceArtifact }
   | { readonly type: "approval"; readonly record: ApprovalRecord }

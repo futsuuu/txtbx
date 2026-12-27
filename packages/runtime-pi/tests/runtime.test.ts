@@ -10,6 +10,7 @@ import { DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
 import {
   createMemoryStorage,
   createScriptedDemoModels,
+  DELEGATE_WORKER_TOOL,
   DEMO_MODEL,
   openNodeSqliteStorage,
   openTxtbxRuntime,
@@ -86,6 +87,65 @@ describe("txtbx Pi Durable runtime", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it("repairs the ledger and timeline on reopen if Pi settled an abort before txtbx recorded it", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-abort-recovery-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const faux = fauxProvider({
+      provider: DEMO_MODEL.provider,
+      tokensPerSecond: 300,
+      models: [{ id: DEMO_MODEL.modelId, name: "slow worker" }],
+    });
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall(DELEGATE_WORKER_TOOL, { objective: "Start a worker" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("slow ".repeat(4000)),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const open = async () =>
+      openTxtbxRuntime({
+        storage: await openNodeSqliteStorage(join(directory, "state.sqlite")),
+        models,
+        cwd: directory,
+        coordinatorModel: DEMO_MODEL,
+      });
+
+    const original = await open();
+    const run = original.run("Delegate").catch((error: unknown) => error);
+    try {
+      await expect
+        .poll(async () => Object.values((await original.inspect()).ledger.assignments))
+        .toMatchObject([{ status: "running" }]);
+      // Simulate a stop after Pi's durable completion, before runtime.abort()
+      // would have updated the ledger and timeline.
+      await original.root.abort(BACKGROUND_CONTEXT);
+      expect(await run).toMatchObject({ status: "unanswered", reason: "aborted" });
+      expect(Object.values((await original.inspect()).ledger.assignments)).toMatchObject([
+        { status: "running" },
+      ]);
+    } finally {
+      await original.close();
+      await run;
+    }
+
+    const reopened = await open();
+    onTestFinished(() => reopened.close());
+    const inspection = await reopened.inspect();
+    expect(inspection).toMatchObject({ liveTasks: 0, queuedSubmissions: 0 });
+    expect(Object.values(inspection.ledger.assignments)).toMatchObject([
+      { status: "failed", error: "aborted" },
+    ]);
+    expect((await reopened.timeline.page())?.events.map(({ item }) => item.type)).toEqual([
+      "user.prompt",
+      "assignment",
+      "assignment",
+      "run.aborted",
+    ]);
   });
 
   it("keeps recovered generation text for Pi without presenting it as live", async () => {
