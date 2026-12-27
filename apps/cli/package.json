@@ -1,0 +1,27 @@
+{
+  "name": "@txtbx/cli",
+  "version": "0.0.0",
+  "private": true,
+  "bin": {
+    "txtbx": "./dist/main.mjs"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "vp pack",
+    "check": "vp check",
+    "start": "node src/main.ts",
+    "test": "vp test"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "catalog:",
+    "@txtbx/core": "workspace:*",
+    "@txtbx/protocol": "workspace:*",
+    "@txtbx/runtime-pi": "workspace:*",
+    "@txtbx/surface-openui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
