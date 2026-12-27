@@ -17,6 +17,11 @@ vp run ready
 vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Inspect this workspace"
 vp run txtbx -- inspect --fake --cwd /tmp/txtbx-demo
 
+# shared runtime (start in one terminal, use from another)
+vp run txtbx -- daemon --fake --cwd /tmp/txtbx-daemon
+vp run txtbx -- run --daemon-url http://127.0.0.1:7337 "Inspect this workspace"
+TXTBX_DAEMON_URL=http://127.0.0.1:7337 vp run txtbx -- inspect
+
 # real model (Pi CLI credentials from ~/.pi/agent/auth.json,
 # openai/gpt-6.2-sol for both roles by default)
 vp run txtbx -- run --cwd "$PWD" --read-only "Inspect this repository"

@@ -16,6 +16,10 @@ runtime spine (conversations, tasks, documents, recovery).
   default.
 - **Execution.** Pi Durable's `ExecutionEnv` is built per conversation from
   its cwd (`NodeExecutionEnv` for now).
+- **Daemon.** One process owns SQLite and serves CLI or UI clients over HTTP.
+  `GET /health` checks liveness, `GET /snapshot` inspects state, and only
+  `POST /run` resumes work. `POST /invoke` uses the stored surface binding.
+  `GET /events` sends a snapshot first, then request-completion events.
 
 ## Roles
 
@@ -29,7 +33,9 @@ required shape becomes `blocked`, not success.
 
 Publishing a surface grants no authority. Surface calls go through the
 gateway: translation, policy decision, then an allowlisted executor or a
-pending approval. Approval resolution is not implemented yet.
+pending approval. `POST /approvals/<id>/approve` rechecks policy before using
+that same executor; `POST /approvals/<id>/reject` records the decision without
+executing.
 
 The delegate tool is replay-safe (assignment ID from the tool task ID, child
 found via Pi Durable ownership, deterministic submission request ID), but
@@ -37,12 +43,13 @@ external side effects from worker tools are not exactly-once.
 
 ## Known limits
 
-- No UI, daemon protocol, streaming event API, or approval resolution.
+- No bundled UI. The daemon API is unauthenticated and binds loopback by
+  default; expose it only to trusted clients. Events are live-only, with no replay.
+- Surface worker delegation has no headless executor yet.
 - Workers are foreground only.
 - No sandbox: `bash` runs as the host user and is not path-confined, so a
   `bash`-granted worker can reach the whole host filesystem.
 - The CLI reads Pi CLI's `auth.json` through a file-backed credential store;
   a real host should use an OS keychain or secret manager.
-- One process owns the SQLite storage; multiple clients need a daemon.
 - Pi Durable and Vite+ are pinned; upgrades need a recovery rehearsal
   against an existing database.

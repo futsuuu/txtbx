@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
@@ -135,6 +136,90 @@ describe("txtbx Pi Durable runtime", () => {
       const assignments = Object.values(result.ledger.assignments);
       expect(assignments[0]?.report?.status).toBe("blocked");
       await runtime.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rechecks current policy when approving persisted work and does not resume scheduling", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-approvals-"));
+    const open = async (allowMutation: boolean) =>
+      openTxtbxRuntime({
+        storage: await openNodeSqliteStorage(join(directory, "state.sqlite")),
+        models: createScriptedDemoModels(),
+        cwd: directory,
+        coordinatorModel: DEMO_MODEL,
+        policy: {
+          ...DEFAULT_CAPABILITY_POLICY,
+          surfaceMutationCapabilities: allowMutation ? ["txtbx.assignments.list"] : [],
+        },
+        resume: "on_run",
+      });
+    try {
+      const original = await open(true);
+      let approvalId: string;
+      try {
+        const surface = await original.publishSurface({
+          format: "openui",
+          version: "1",
+          payload: null,
+          capabilities: [
+            {
+              name: "query",
+              capability: "txtbx.assignments.list",
+              effect: "query",
+              approval: "never",
+            },
+            {
+              name: "gated",
+              capability: "txtbx.assignments.list",
+              effect: "mutation",
+              approval: "required",
+            },
+          ],
+        });
+        await expect(original.invokeSurfaceTool(surface.id, "gated")).resolves.toMatchObject({
+          status: "approval_required",
+        });
+        approvalId = Object.values((await original.inspect()).ledger.approvals)[0].id;
+      } finally {
+        await original.close();
+      }
+
+      const reopened = await open(false);
+      try {
+        expect((await reopened.harness.inspect(BACKGROUND_CONTEXT)).scheduling).toBe("paused");
+        const resolution = await reopened.resolveApproval(approvalId, "approve");
+        expect(resolution).toMatchObject({
+          status: "resolved",
+          approval: {
+            id: approvalId,
+            status: "approved",
+            decidedAt: expect.any(String),
+            result: { status: "denied", message: "surface mutation capability is not allowlisted" },
+          },
+        });
+        expect((await reopened.harness.inspect(BACKGROUND_CONTEXT)).scheduling).toBe("paused");
+        await expect(reopened.resolveApproval(approvalId, "reject")).resolves.toEqual({
+          status: "already_resolved",
+        });
+        await expect(reopened.run("Inspect this workspace")).resolves.toMatchObject({
+          status: "done",
+        });
+        expect((await reopened.harness.inspect(BACKGROUND_CONTEXT)).scheduling).toBe("running");
+      } finally {
+        await reopened.close();
+      }
+
+      const persisted = await open(true);
+      try {
+        expect((await persisted.inspect()).ledger.approvals[approvalId]).toMatchObject({
+          status: "approved",
+          result: { status: "denied" },
+        });
+      } finally {
+        await persisted.close();
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

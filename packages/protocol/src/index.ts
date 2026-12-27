@@ -149,6 +149,7 @@ export type ApprovalRecord = {
   readonly reason: string;
   readonly createdAt: string;
   readonly decidedAt?: string;
+  readonly result?: CapabilityResult;
 };
 
 export type CapabilityPolicy = {

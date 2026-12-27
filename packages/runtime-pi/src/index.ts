@@ -11,6 +11,9 @@ export {
 export {
   createMemoryStorage,
   openTxtbxRuntime,
+  SurfaceToolLookupError,
+  type ApprovalAction,
+  type ApprovalResolution,
   type TxtbxInspection,
   type TxtbxRunResult,
   type TxtbxRuntime,

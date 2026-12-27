@@ -17,9 +17,15 @@ import {
   openUiRequestToInvocation,
 } from "@txtbx/surface-openui";
 import { defaultPiAuthPath, FileCredentialStore, nodeAuthContext } from "./auth.ts";
+import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, startDaemon } from "./daemon.ts";
+import { createDaemonClient } from "./daemon-client.ts";
+import type { TxtbxClient } from "./daemon-client.ts";
 
 type Options = {
-  command: "run" | "inspect" | "invoke" | "help";
+  command: "run" | "inspect" | "invoke" | "daemon" | "help";
+  host: string;
+  port: number;
+  daemonUrl?: string;
   prompt: string;
   cwd: string;
   databasePath: string;
@@ -56,75 +62,132 @@ async function main(argv: Array<string>): Promise<number> {
     throw new UsageError("invoke requires --surface <id> and --tool <name>");
   }
 
+  const daemonUrl = options.daemonUrl ?? process.env.TXTBX_DAEMON_URL;
+  if (options.command !== "daemon" && daemonUrl !== undefined) {
+    return runClientCommand(options, createDaemonClient(daemonUrl), `daemon=${daemonUrl}`);
+  }
+
   const runtime = await openRuntime(options);
   try {
-    if (options.command === "run") {
-      const result = await runtime.run(
-        options.prompt,
-        options.requestId === undefined ? {} : { requestId: options.requestId },
-      );
-      if (options.json) {
-        printJson(result);
-      } else {
-        process.stdout.write(
-          `${result.answer || `(${result.status}: ${result.reason ?? "no answer"})`}\n`,
-        );
-        const assignments = Object.values(result.ledger.assignments);
-        const surfaces = Object.values(result.ledger.surfaces);
-        process.stdout.write(
-          `\n[txtbx] assignments=${assignments.length} surfaces=${surfaces.length} db=${options.databasePath}\n`,
-        );
-        for (const assignment of assignments) {
-          process.stdout.write(
-            `- ${assignment.assignment.id}: ${assignment.status} (${assignment.assignment.capabilities.join(",")})\n`,
-          );
-        }
-        for (const surface of surfaces) {
-          process.stdout.write(`- ${surface.id}: ${surface.format}@${surface.version}\n`);
-        }
-      }
-      return result.status === "done" ? 0 : 1;
+    if (options.command === "daemon") {
+      return await runDaemon(runtime, options);
     }
-
-    if (options.command === "inspect") {
-      const inspection = await runtime.inspect();
-      if (options.json) {
-        printJson(inspection);
-      } else {
-        process.stdout.write(
-          [
-            `root: ${inspection.rootConversationId}`,
-            `cwd: ${inspection.cwd}`,
-            `coordinator: ${formatModel(inspection.coordinatorModel)}`,
-            `worker (invocation default): ${formatModel(inspection.workerModel)}`,
-            `assignments: ${Object.keys(inspection.ledger.assignments).length}`,
-            `surfaces: ${Object.keys(inspection.ledger.surfaces).length}`,
-            `pending approvals: ${Object.values(inspection.ledger.approvals).filter((approval) => approval.status === "pending").length}`,
-            `live tasks: ${inspection.liveTasks}`,
-            `queued submissions: ${inspection.queuedSubmissions}`,
-            "",
-          ].join("\n"),
-        );
-      }
-      return 0;
-    }
-
-    const inspection = await runtime.inspect();
-    const artifact = inspection.ledger.surfaces[options.surfaceId ?? ""];
-    if (artifact === undefined) {
-      throw new UsageError(`unknown surface: ${options.surfaceId}`);
-    }
-    const invocation = openUiRequestToInvocation(artifact, {
-      invocationId: randomUUID(),
-      toolName: options.toolName ?? "",
-      arguments: parseJsonObject(options.argumentsJson),
-    });
-    const result = await runtime.invokeSurfaceCapability(invocation);
-    printJson(options.json ? result : capabilityResultToOpenUiToolResult(result));
-    return result.status === "completed" ? 0 : 1;
+    return await runClientCommand(options, localClient(runtime), `db=${options.databasePath}`);
   } finally {
     await runtime.close();
   }
+}
+
+async function runDaemon(runtime: TxtbxRuntime, options: Options): Promise<number> {
+  const daemon = await startDaemon(runtime, options);
+  let stop: (() => void) | undefined;
+  try {
+    const stopped = new Promise<void>((resolve) => {
+      stop = resolve;
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+    if (!daemon.loopback) {
+      process.stderr.write(
+        "[txtbx] Warning: the daemon API is unauthenticated and bound to a non-loopback address.\n",
+      );
+    }
+    process.stdout.write(`[txtbx] daemon listening at ${daemon.url}\n`);
+    await stopped;
+    return 0;
+  } finally {
+    if (stop !== undefined) {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+    }
+    await daemon.close();
+  }
+}
+
+async function runClientCommand(
+  options: Options,
+  client: TxtbxClient,
+  target: string,
+): Promise<number> {
+  if (options.command === "run") {
+    const result = await client.run(
+      options.prompt,
+      options.requestId === undefined ? {} : { requestId: options.requestId },
+    );
+    if (options.json) {
+      printJson(result);
+    } else {
+      process.stdout.write(
+        `${result.answer || `(${result.status}: ${result.reason ?? "no answer"})`}\n`,
+      );
+      const assignments = Object.values(result.ledger.assignments);
+      const surfaces = Object.values(result.ledger.surfaces);
+      process.stdout.write(
+        `\n[txtbx] assignments=${assignments.length} surfaces=${surfaces.length} ${target}\n`,
+      );
+      for (const assignment of assignments) {
+        process.stdout.write(
+          `- ${assignment.assignment.id}: ${assignment.status} (${assignment.assignment.capabilities.join(",")})\n`,
+        );
+      }
+      for (const surface of surfaces) {
+        process.stdout.write(`- ${surface.id}: ${surface.format}@${surface.version}\n`);
+      }
+    }
+    return result.status === "done" ? 0 : 1;
+  }
+
+  if (options.command === "inspect") {
+    const inspection = await client.inspect();
+    if (options.json) {
+      printJson(inspection);
+    } else {
+      process.stdout.write(
+        [
+          `root: ${inspection.rootConversationId}`,
+          `cwd: ${inspection.cwd}`,
+          `coordinator: ${formatModel(inspection.coordinatorModel)}`,
+          `worker (invocation default): ${formatModel(inspection.workerModel)}`,
+          `assignments: ${Object.keys(inspection.ledger.assignments).length}`,
+          `surfaces: ${Object.keys(inspection.ledger.surfaces).length}`,
+          `pending approvals: ${Object.values(inspection.ledger.approvals).filter((approval) => approval.status === "pending").length}`,
+          `live tasks: ${inspection.liveTasks}`,
+          `queued submissions: ${inspection.queuedSubmissions}`,
+          "",
+        ].join("\n"),
+      );
+    }
+    return 0;
+  }
+
+  const result = await client.invoke(
+    options.surfaceId ?? "",
+    options.toolName ?? "",
+    parseJsonObject(options.argumentsJson),
+  );
+  printJson(options.json ? result : capabilityResultToOpenUiToolResult(result));
+  return result.status === "completed" ? 0 : 1;
+}
+
+function localClient(runtime: TxtbxRuntime): TxtbxClient {
+  return {
+    run: (prompt, options) => runtime.run(prompt, options),
+    inspect: () => runtime.inspect(),
+    async invoke(surfaceId, toolName, args) {
+      const inspection = await runtime.inspect();
+      const artifact = inspection.ledger.surfaces[surfaceId];
+      if (artifact === undefined) {
+        throw new UsageError(`unknown surface: ${surfaceId}`);
+      }
+      return runtime.invokeSurfaceCapability(
+        openUiRequestToInvocation(artifact, {
+          invocationId: randomUUID(),
+          toolName,
+          arguments: args,
+        }),
+      );
+    },
+  };
 }
 
 async function openRuntime(options: Options): Promise<TxtbxRuntime> {
@@ -157,9 +220,7 @@ async function openRuntime(options: Options): Promise<TxtbxRuntime> {
       ? {}
       : { workerThinkingLevel: options.workerThinkingLevel }),
     policy,
-    // Only run resumes pending work; inspect and invoke must not trigger
-    // unrelated model calls or rewrite the stored root agent.
-    resume: options.command === "run",
+    resume: options.command === "daemon" ? "on_run" : options.command === "run",
     onReport: (report) => {
       process.stderr.write(`[txtbx report] ${report.kind}: ${String(report.error)}\n`);
     },
@@ -173,7 +234,7 @@ function parseOptions(argv: Array<string>): Options {
   }
   let command: Options["command"] = "run";
   const first = args[0];
-  if (first === "run" || first === "inspect" || first === "invoke") {
+  if (first === "run" || first === "inspect" || first === "invoke" || first === "daemon") {
     command = first;
     args.shift();
   } else if (first === "help" || first === "--help" || first === "-h") {
@@ -184,6 +245,8 @@ function parseOptions(argv: Array<string>): Options {
   const cwd = resolve(process.cwd());
   const options: Options = {
     command,
+    host: DEFAULT_DAEMON_HOST,
+    port: DEFAULT_DAEMON_PORT,
     prompt: "",
     cwd,
     databasePath: join(cwd, ".txtbx", "state.sqlite"),
@@ -212,6 +275,18 @@ function parseOptions(argv: Array<string>): Options {
       return value;
     };
     switch (arg) {
+      case "--daemon-url":
+        options.daemonUrl = next();
+        break;
+      case "--host":
+        options.host = next();
+        if (options.host.trim().length === 0) {
+          throw new UsageError("--host must not be empty");
+        }
+        break;
+      case "--port":
+        options.port = parsePort(next());
+        break;
       case "--cwd":
         options.cwd = resolve(next());
         if (!explicitDatabasePath) {
@@ -281,6 +356,14 @@ function parseOptions(argv: Array<string>): Options {
   return options;
 }
 
+function parsePort(value: string): number {
+  const port = Number(value);
+  if (!/^\d+$/.test(value) || port > 65_535) {
+    throw new UsageError("--port must be an integer between 0 and 65535");
+  }
+  return port;
+}
+
 function parseModel(value: string): ModelRef {
   const slash = value.indexOf("/");
   if (slash <= 0 || slash === value.length - 1) {
@@ -325,8 +408,12 @@ Usage:
   txtbx run [options] <prompt>
   txtbx inspect [options]
   txtbx invoke --surface <id> --tool <name> [--args '<json>'] [options]
+  txtbx daemon [--host <addr>] [--port <n>] [options]
 
 Options:
+  --daemon-url <url>       Use a daemon for run/inspect/invoke (or TXTBX_DAEMON_URL)
+  --host <addr>            Daemon bind address (default: ${DEFAULT_DAEMON_HOST})
+  --port <n>               Daemon port (default: ${DEFAULT_DAEMON_PORT})
   --cwd <dir>              Worker root directory (default: current directory)
   --db <path>              SQLite state path (default: <cwd>/.txtbx/state.sqlite)
   --model <provider/id>    Coordinator model (default: openai/gpt-6.2-sol)
