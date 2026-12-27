@@ -15,6 +15,9 @@
     "check": "vp check",
     "test": "vp test"
   },
+  "dependencies": {
+    "valibot": "catalog:"
+  },
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:",

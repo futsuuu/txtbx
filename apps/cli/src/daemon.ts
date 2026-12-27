@@ -1,14 +1,27 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isJsonValue } from "@txtbx/core";
+import {
+  InvokeRequestSchema,
+  JsonObjectSchema,
+  RunRequestSchema,
+  safeParseWire,
+} from "@txtbx/protocol";
 import type {
+  ErrorResponse,
+  HealthResponse,
   JsonObject,
   PartialText,
+  TextClear,
   TextDelta,
   TimelineCursor,
+  TimelineEvent,
   TimelineItem,
+  TimelineSnapshot,
+  TxtbxLedger,
+  WorkerTimelineEvent,
   WorkerTimelineItem,
+  WorkerTimelineSnapshot,
 } from "@txtbx/protocol";
 import { SurfaceToolLookupError } from "@txtbx/runtime-pi";
 import type { ApprovalAction, TimelineLog, TxtbxRuntime } from "@txtbx/runtime-pi";
@@ -22,7 +35,16 @@ const SHUTDOWN_GRACE_MS = 3000;
 type Mutation =
   | { event: "run" | "invoke" | "abort" }
   | { event: ApprovalAction; encodedApprovalId: string };
-type EventLog = TimelineLog<TimelineItem | WorkerTimelineItem, object>;
+type EventLog =
+  | TimelineLog<TimelineItem, { ledger: TxtbxLedger }>
+  | TimelineLog<WorkerTimelineItem, { assignmentId: string }>;
+
+type EventData = {
+  snapshot: TimelineSnapshot | WorkerTimelineSnapshot;
+  timeline: TimelineEvent | WorkerTimelineEvent;
+  "text.clear": TextClear;
+  "text.delta": TextDelta;
+};
 
 export async function startDaemon(
   runtime: TxtbxRuntime,
@@ -89,7 +111,7 @@ export async function startDaemon(
       if (mutation !== undefined) {
         body = await handleMutation(runtime, request, mutation);
       } else if (request.method === "GET" && path === "/health") {
-        body = { ok: true };
+        body = { ok: true } satisfies HealthResponse;
       } else if (request.method === "GET" && path === "/snapshot") {
         body = await runtime.inspect();
       } else if (timelineRoute !== undefined) {
@@ -128,7 +150,7 @@ export async function startDaemon(
         status = 500;
         message = "internal daemon error";
       }
-      json = JSON.stringify({ error: message });
+      json = JSON.stringify({ error: message } satisfies ErrorResponse);
     }
 
     if (!response.destroyed) {
@@ -336,24 +358,22 @@ function matchMutation(path: string | undefined): Mutation | undefined {
 async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, mutation: Mutation) {
   switch (mutation.event) {
     case "run": {
-      const { prompt, requestId } = await readJsonObject(request);
-      if (!isNonemptyString(prompt) || (requestId !== undefined && typeof requestId !== "string")) {
+      const parsed = safeParseWire(RunRequestSchema, await readJsonObject(request));
+      if (!parsed.success) {
         throw new HttpError(400, "run requires a nonempty prompt and optional string requestId");
       }
+      const { prompt, requestId } = parsed.output;
       return runtime.run(prompt, requestId === undefined ? {} : { requestId });
     }
     case "abort":
       request.resume();
       return runtime.abort();
     case "invoke": {
-      const { surfaceId, tool, args } = await readJsonObject(request);
-      if (
-        !isNonemptyString(surfaceId) ||
-        !isNonemptyString(tool) ||
-        (args !== undefined && !isJsonObject(args))
-      ) {
+      const parsed = safeParseWire(InvokeRequestSchema, await readJsonObject(request));
+      if (!parsed.success) {
         throw new HttpError(400, "invoke requires a surfaceId, tool, and optional args object");
       }
+      const { surfaceId, tool, args } = parsed.output;
       return runtime.invokeSurfaceTool(surfaceId, tool, args);
     }
     case "approve":
@@ -391,18 +411,12 @@ async function readJsonObject(request: IncomingMessage): Promise<JsonObject> {
     }
     throw new HttpError(400, "request body must be valid JSON");
   }
-  if (!isJsonObject(value)) {
+  // Check the whole JSON object before the endpoint schema discards extra fields.
+  const parsed = safeParseWire(JsonObjectSchema, value);
+  if (!parsed.success) {
     throw new HttpError(400, "request body must be a JSON object");
   }
-  return value;
-}
-
-function isJsonObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && isJsonValue(value);
-}
-
-function isNonemptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
+  return parsed.output;
 }
 
 function decodeId(encoded: string, kind: "approval" | "assignment"): string {
@@ -416,7 +430,11 @@ function decodeId(encoded: string, kind: "approval" | "assignment"): string {
   }
 }
 
-function eventFrame(event: string, data: unknown, cursor?: TimelineCursor): string {
+function eventFrame<Event extends keyof EventData>(
+  event: Event,
+  data: EventData[Event],
+  cursor?: TimelineCursor,
+): string {
   const id = cursor === undefined ? "" : `id: ${cursor.logId}:${cursor.seq}\n`;
   return `event: ${event}\n${id}data: ${JSON.stringify(data)}\n\n`;
 }

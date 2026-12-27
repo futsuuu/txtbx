@@ -14,9 +14,6 @@ export {
   SurfaceToolLookupError,
   type ApprovalAction,
   type ApprovalResolution,
-  type TxtbxAbortResult,
-  type TxtbxInspection,
-  type TxtbxRunResult,
   type TxtbxRuntime,
   type TxtbxRuntimeOptions,
 } from "./harness.ts";

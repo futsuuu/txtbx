@@ -1,5 +1,12 @@
-import type { CapabilityResult, JsonObject } from "@txtbx/protocol";
-import type { TxtbxAbortResult, TxtbxInspection, TxtbxRunResult } from "@txtbx/runtime-pi";
+import type {
+  CapabilityResult,
+  InvokeRequest,
+  JsonObject,
+  RunRequest,
+  TxtbxAbortResult,
+  TxtbxInspection,
+  TxtbxRunResult,
+} from "@txtbx/protocol";
 
 export interface TxtbxClient {
   run(prompt: string, options?: { requestId?: string }): Promise<TxtbxRunResult>;
@@ -17,10 +24,12 @@ export function createDaemonClient(value: string): TxtbxClient {
     base.pathname += "/";
   }
   return {
-    run: (prompt, options) => request("run", { prompt, requestId: options?.requestId }),
+    run: (prompt, options) =>
+      request("run", { prompt, requestId: options?.requestId } satisfies RunRequest),
     abort: () => request("abort", {}),
     inspect: () => request("snapshot"),
-    invoke: (surfaceId, tool, args) => request("invoke", { surfaceId, tool, args }),
+    invoke: (surfaceId, tool, args) =>
+      request("invoke", { surfaceId, tool, args } satisfies InvokeRequest),
   };
 
   async function request<Result>(path: string, body?: object): Promise<Result> {

@@ -27,11 +27,11 @@ import type {
   CapabilityResult,
   JsonObject,
   PartialText,
-  StreamSnapshot,
   TimelineCursor,
-  TimelineEvent,
+  TimelineEvent as RootTimelineEvent,
   TimelineItem,
-  TimelinePage,
+  TimelinePage as RootTimelinePage,
+  TimelineSnapshot,
   TxtbxLedger,
   WorkerTimelineItem,
 } from "@txtbx/protocol";
@@ -49,6 +49,15 @@ const TimelineIdentity = defineDoc<{ logId: string }>({
   initial: () => ({ logId: "" }),
   checkpointWhen: () => true,
 });
+
+// Share the runtime's paging and subscription logic across the two concrete wire schemas.
+type TimelineEvent<Item> = Omit<RootTimelineEvent, "item"> & { readonly item: Item };
+type TimelinePage<Item> = Omit<RootTimelinePage, "events"> & {
+  readonly events: ReadonlyArray<TimelineEvent<Item>>;
+};
+type StreamSnapshot<Item> = Omit<TimelineSnapshot, "timeline" | "ledger"> & {
+  readonly timeline: TimelinePage<Item>;
+};
 
 type TimelineSubscription<Item, Scope> = {
   readonly cursor: TimelineCursor;

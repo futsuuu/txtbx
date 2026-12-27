@@ -1,9 +1,308 @@
+import { ValiError } from "valibot";
 import { describe, expect, it } from "vite-plus/test";
-import { EMPTY_LEDGER, TOOL_CAPABILITIES } from "../src/index.ts";
+import {
+  CapabilityResultSchema,
+  EMPTY_LEDGER,
+  InvokeRequestSchema,
+  JsonObjectSchema,
+  JsonValueSchema,
+  parseWire,
+  RunRequestSchema,
+  safeParseWire,
+  TextClearSchema,
+  TextDeltaSchema,
+  TimelineItemSchema,
+  TimelineSnapshotSchema,
+  TOOL_CAPABILITIES,
+  TxtbxLedgerSchema,
+  WorkerAssignmentSchema,
+  WorkerTimelineItemSchema,
+  WorkerTimelineSnapshotSchema,
+} from "../src/index.ts";
+
+const cursor = { logId: "a6a21666-3ef7-4920-b0a2-7f34da0209a7", seq: 7 };
+const at = "2027-01-01T00:00:00.000Z";
+const assignment = {
+  assignment: {
+    id: "a1",
+    objective: "Inspect the workspace",
+    context: "",
+    acceptanceCriteria: ["Report findings"],
+    capabilities: ["read"],
+    cwd: "/workspace",
+    maxTurns: 3,
+    model: { provider: "demo", modelId: "demo" },
+    createdAt: at,
+  },
+  status: "completed",
+  parentConversationId: "1",
+  workerConversationId: "2",
+  report: {
+    status: "completed",
+    summary: "Inspected files",
+    evidence: [{ kind: "file", summary: "Read the README", reference: "README.md" }],
+    artifacts: [{ kind: "file", id: "README.md", uri: "file:///workspace/README.md" }],
+    uncertainties: [],
+  },
+  updatedAt: at,
+};
+const surface = {
+  id: "s1",
+  format: "demo",
+  version: "1",
+  payload: { sections: ["summary", { expanded: false, note: null }] },
+  capabilities: [
+    { name: "save", capability: "demo.save", effect: "mutation", approval: "required" },
+  ],
+  createdBy: { kind: "coordinator", id: "1" },
+  createdAt: at,
+  revision: 1,
+};
+const approval = {
+  id: "p1",
+  invocation: {
+    id: "i1",
+    principal: { kind: "surface", id: "surface:s1", surfaceId: "s1" },
+    capability: "demo.save",
+    arguments: { rows: [{ text: "example", score: 1 }] },
+    surfaceId: "s1",
+    surfaceBindingName: "save",
+    requestedAt: at,
+  },
+  status: "approved",
+  reason: "Approved",
+  createdAt: at,
+  decidedAt: at,
+  result: { status: "completed", invocationId: "i1", value: { saved: true } },
+};
+
+const rootItems = [
+  { itemId: "u1", type: "user.prompt", text: "Inspect the workspace" },
+  { itemId: "c1", type: "coordinator.message", text: "Done" },
+  { itemId: "r1", type: "run.aborted" },
+  { itemId: "a1", type: "assignment", record: assignment },
+  { itemId: "s1", type: "surface", artifact: surface },
+  { itemId: "p1", type: "approval", record: approval },
+  {
+    itemId: "i1",
+    type: "invocation.result",
+    capability: "demo.save",
+    result: { status: "completed", invocationId: "i1" },
+  },
+  {
+    itemId: "i2",
+    type: "invocation.result",
+    capability: "demo.save",
+    result: {
+      status: "approval_required",
+      invocationId: "i2",
+      message: "Pending",
+      approvalId: "p2",
+    },
+  },
+];
+const workerItems = [
+  { itemId: "wp1", type: "worker.prompt", text: "Read the README" },
+  {
+    itemId: "wm1",
+    type: "worker.message",
+    text: "Reading",
+    outcome: "completed",
+    toolCalls: [{ callId: "call1", name: "read", arguments: { path: "README.md" } }],
+  },
+  {
+    itemId: "wt1",
+    type: "worker.tool.result",
+    callId: "call1",
+    name: "read",
+    text: "Hello",
+    isError: false,
+  },
+];
+
+function page(items: ReadonlyArray<unknown>) {
+  return {
+    events: items.map((item, i) => ({ cursor: { ...cursor, seq: cursor.seq + i }, item })),
+    hasMore: true,
+    nextBefore: cursor,
+  };
+}
 
 describe("protocol constants", () => {
   it("starts with an empty versioned ledger", () => {
     expect(EMPTY_LEDGER).toEqual({ version: 1, assignments: {}, surfaces: {}, approvals: {} });
     expect(TOOL_CAPABILITIES).toEqual(["read", "write", "edit", "bash"]);
+  });
+});
+
+describe("ledger wire schemas", () => {
+  it.each([0, 1.5, 201])("rejects maxTurns of %s", (maxTurns) => {
+    expect(
+      safeParseWire(WorkerAssignmentSchema, { ...assignment.assignment, maxTurns }).success,
+    ).toBe(false);
+  });
+
+  it.each([1, 200])("accepts maxTurns of %s", (maxTurns) => {
+    expect(parseWire(WorkerAssignmentSchema, { ...assignment.assignment, maxTurns }).maxTurns).toBe(
+      maxTurns,
+    );
+  });
+
+  it.each(["constructor", "prototype", "__proto__"])("rejects the ledger ID %s", (id) => {
+    for (const [map, entry] of [
+      ["assignments", assignment],
+      ["surfaces", surface],
+      ["approvals", approval],
+    ] as const) {
+      expect(
+        safeParseWire(TxtbxLedgerSchema, { ...EMPTY_LEDGER, [map]: { [id]: entry } }).success,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("timeline wire schemas", () => {
+  it("parses a root snapshot with a full ledger and every root item variant", () => {
+    const snapshot = {
+      ledger: {
+        version: 1,
+        assignments: { a1: assignment },
+        surfaces: { s1: surface },
+        approvals: { p1: approval },
+      },
+      timeline: page(rootItems),
+      cursor: { ...cursor, seq: cursor.seq + rootItems.length - 1 },
+      reset: false,
+      partial: { itemId: "next-message", text: "Next…" },
+    };
+    expect(parseWire(TimelineSnapshotSchema, snapshot)).toEqual(snapshot);
+    const badApproval = {
+      ...approval,
+      invocation: {
+        ...approval.invocation,
+        principal: { kind: "surface", id: "missing-surface-id" },
+      },
+    };
+    for (const changes of [
+      { version: 2 },
+      { assignments: [] },
+      { approvals: { p1: badApproval } },
+    ]) {
+      const ledger = { ...snapshot.ledger, ...changes };
+      expect(safeParseWire(TimelineSnapshotSchema, { ...snapshot, ledger }).success).toBe(false);
+    }
+  });
+
+  it("parses a worker snapshot and keeps root and worker item variants distinct", () => {
+    const snapshot = {
+      timeline: page(workerItems),
+      assignmentId: "a1",
+      cursor: { ...cursor, seq: cursor.seq + workerItems.length - 1 },
+      reset: true,
+      partial: null,
+    };
+    expect(parseWire(WorkerTimelineSnapshotSchema, snapshot)).toEqual(snapshot);
+    expect(
+      safeParseWire(WorkerTimelineSnapshotSchema, { ...snapshot, timeline: page(rootItems) })
+        .success,
+    ).toBe(false);
+    expect(
+      safeParseWire(WorkerTimelineItemSchema, {
+        itemId: "worker",
+        type: "worker.message",
+        outcome: "completed",
+        text: "No tool calls field",
+      }).success,
+    ).toBe(false);
+    expect(
+      safeParseWire(TimelineItemSchema, { itemId: "approval", type: "approval" }).success,
+    ).toBe(false);
+  });
+
+  it("requires completed query values on HTTP results but not on timeline outcomes", () => {
+    const outcome = { status: "completed", invocationId: "i1" };
+    expect(safeParseWire(CapabilityResultSchema, outcome).success).toBe(false);
+    expect(parseWire(CapabilityResultSchema, { ...outcome, value: null })).toEqual({
+      ...outcome,
+      value: null,
+    });
+  });
+
+  it("parses deeply nested arrays as completed result values", () => {
+    let value: unknown = true;
+    for (let i = 0; i < 10_000; i++) {
+      value = [value];
+    }
+    const parsed = safeParseWire(CapabilityResultSchema, {
+      status: "completed",
+      invocationId: "i1",
+      value,
+    });
+    expect(parsed.success && parsed.output.status).toBe("completed");
+    if (parsed.success && parsed.output.status === "completed") {
+      expect(parsed.output.value).toBe(value);
+    }
+  });
+
+  it("rejects cyclic array values with a validation error", () => {
+    const value: Array<unknown> = [];
+    value.push(value);
+    const result = { status: "completed", invocationId: "i1", value };
+    expect(safeParseWire(CapabilityResultSchema, result).success).toBe(false);
+    expect(() => parseWire(CapabilityResultSchema, result)).toThrow(ValiError);
+  });
+
+  it("validates text deltas and clears", () => {
+    const delta = { itemId: "c1", offset: "🌱".length, delta: " grows" };
+    expect(parseWire(TextDeltaSchema, delta)).toEqual(delta);
+    expect(parseWire(TextClearSchema, { itemId: delta.itemId })).toEqual({ itemId: delta.itemId });
+    for (const offset of [-1, 1.5, "2", Number.MAX_SAFE_INTEGER + 1]) {
+      expect(safeParseWire(TextDeltaSchema, { ...delta, offset }).success).toBe(false);
+    }
+    expect(safeParseWire(TextClearSchema, {}).success).toBe(false);
+  });
+});
+
+describe("HTTP request schemas", () => {
+  it("ignores extra envelope fields and does not normalize valid text", () => {
+    expect(
+      parseWire(RunRequestSchema, { prompt: " Read the README ", requestId: "", future: true }),
+    ).toEqual({ prompt: " Read the README ", requestId: "" });
+    const args = {
+      nested: [1, false, null, { text: "Example" }],
+      ["__proto__"]: "data",
+      constructor: "data",
+      prototype: "data",
+    };
+    const invoke = { surfaceId: "s1", tool: "save", args };
+    expect(parseWire(InvokeRequestSchema, { ...invoke, principal: { kind: "system" } })).toEqual(
+      invoke,
+    );
+    expect(parseWire(JsonValueSchema, [args])).toEqual([args]);
+  });
+
+  it("validates deeply nested args without imposing a depth limit", () => {
+    let args: object = { value: true };
+    for (let i = 0; i < 10_000; i++) {
+      args = { nested: [args] };
+    }
+    expect(parseWire(InvokeRequestSchema, { surfaceId: "s1", tool: "save", args }).args).toBe(args);
+    const cyclic = { self: {} };
+    cyclic.self = cyclic;
+    expect(safeParseWire(JsonObjectSchema, cyclic).success).toBe(false);
+  });
+
+  it("rejects malformed request bodies and non-JSON values", () => {
+    for (const body of [null, [], { prompt: "\n" }, { prompt: "Read", requestId: 42 }]) {
+      expect(safeParseWire(RunRequestSchema, body).success).toBe(false);
+    }
+    for (const args of [null, [], { value: [Number.POSITIVE_INFINITY] }, { value: undefined }]) {
+      expect(
+        safeParseWire(InvokeRequestSchema, { surfaceId: "s1", tool: "save", args }).success,
+      ).toBe(false);
+    }
+    expect(safeParseWire(InvokeRequestSchema, { surfaceId: "s1", tool: " " }).success).toBe(false);
+    expect(safeParseWire(JsonObjectSchema, { ["__proto__"]: undefined }).success).toBe(false);
+    expect(safeParseWire(JsonValueSchema, new Date(at)).success).toBe(false);
   });
 });

@@ -10,6 +10,22 @@ import { promisify } from "node:util";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
+import {
+  ApprovalRecordSchema,
+  CapabilityResultSchema,
+  ErrorResponseSchema,
+  HealthResponseSchema,
+  parseWire,
+  TextClearSchema,
+  TextDeltaSchema,
+  TimelinePageSchema,
+  TimelineSnapshotSchema,
+  TxtbxAbortResultSchema,
+  TxtbxInspectionSchema,
+  TxtbxRunResultSchema,
+  WorkerTimelinePageSchema,
+  WorkerTimelineSnapshotSchema,
+} from "@txtbx/protocol";
 import type { CapabilityPolicy } from "@txtbx/protocol";
 import {
   createMemoryStorage,
@@ -35,13 +51,13 @@ describe("txtbx daemon", () => {
     expect(new URL(daemon.url).hostname).toBe("127.0.0.1");
     const health = await fetch(`${daemon.url}/health`);
     expect(health.status).toBe(200);
-    expect(await health.json()).toEqual({ ok: true });
+    expect(parseWire(HealthResponseSchema, await health.json())).toEqual({ ok: true });
 
     const surface = await runtime.publishSurface({ format: "other", version: "1", payload: null });
     const before = await runtime.inspect();
     const snapshot = await fetch(`${daemon.url}/snapshot`);
     expect(snapshot.status).toBe(200);
-    expect(await snapshot.json()).toEqual(before);
+    expect(parseWire(TxtbxInspectionSchema, await snapshot.json())).toEqual(before);
 
     await expectHttpError(
       post(daemon.url, "/invoke", { surfaceId: "constructor", tool: "missing" }),
@@ -59,6 +75,25 @@ describe("txtbx daemon", () => {
       /args object/,
     );
     await expectHttpError(post(daemon.url, "/run", { prompt: "  " }), 400, /nonempty prompt/);
+    await expectHttpError(
+      post(daemon.url, "/run", { prompt: "Read", requestId: 42 }),
+      400,
+      /optional string requestId/,
+    );
+    await expectHttpError(post(daemon.url, "/run", []), 400, /JSON object/);
+    await expectHttpError(
+      post(daemon.url, "/invoke", { surfaceId: surface.id, tool: " " }),
+      400,
+      /requires a surfaceId, tool/,
+    );
+    await expectHttpError(
+      fetch(`${daemon.url}/invoke`, {
+        method: "POST",
+        body: `{"surfaceId":${JSON.stringify(surface.id)},"tool":"x","extra":1e999}`,
+      }),
+      400,
+      /JSON object/,
+    );
     await expectHttpError(
       fetch(`${daemon.url}/run`, { method: "POST", body: "{" }),
       400,
@@ -127,7 +162,7 @@ describe("txtbx daemon", () => {
     while (!cleared || !ended) {
       const frame = await events();
       if (frame.event === "text.clear") {
-        expect(frame.data).toEqual({ itemId: partial.itemId });
+        expect(parseWire(TextClearSchema, frame.data)).toEqual({ itemId: partial.itemId });
         cleared = true;
       } else if (frame.event === "timeline") {
         expect(frame.data).toMatchObject(eventWithItem({ type: "run.aborted" }));
@@ -227,7 +262,7 @@ describe("txtbx daemon", () => {
     while (frame.event !== "text.clear") {
       frame = await worker();
     }
-    expect(frame.data).toEqual({ itemId: partial.itemId });
+    expect(parseWire(TextClearSchema, frame.data)).toEqual({ itemId: partial.itemId });
     expect(await runtime.inspect()).toMatchObject({
       liveTasks: 0,
       queuedSubmissions: 0,
@@ -254,7 +289,7 @@ describe("txtbx daemon", () => {
       });
     const run = await runDemo();
     expect(run.status).toBe(200);
-    const result: unknown = await run.json();
+    const result = parseWire(TxtbxRunResultSchema, await run.json());
     expect(result).toMatchObject({
       status: "done",
       answer: expect.stringContaining("Demo complete"),
@@ -268,7 +303,7 @@ describe("txtbx daemon", () => {
       tool: "list_assignments",
     });
     expect(query.status).toBe(200);
-    expect(await query.json()).toMatchObject({
+    expect(parseWire(CapabilityResultSchema, await query.json())).toMatchObject({
       status: "completed",
       value: [expect.objectContaining({ status: "completed" })],
     });
@@ -294,7 +329,7 @@ describe("txtbx daemon", () => {
     });
     const approval = await post(daemon.url, `/approvals/${pending.id}/approve`);
     expect(approval.status).toBe(200);
-    expect(await approval.json()).toMatchObject({
+    expect(parseWire(ApprovalRecordSchema, await approval.json())).toMatchObject({
       status: "approved",
       result: { status: "not_implemented" },
     });
@@ -490,7 +525,7 @@ describe("txtbx daemon", () => {
 
     const joined = await openEvents(daemon.url, onTestFinished);
     const joinedSnapshot = await joined();
-    expect(joinedSnapshot.data).toMatchObject({
+    expect(parseWire(TimelineSnapshotSchema, joinedSnapshot.data)).toMatchObject({
       partial: { itemId: firstDelta.itemId, text: expect.stringMatching(/^Demo/) },
     });
     expect(await (await fetch(`${daemon.url}/snapshot`)).json()).toMatchObject({
@@ -514,6 +549,7 @@ describe("txtbx daemon", () => {
 
     const late = await openEvents(daemon.url, onTestFinished, undefined, `${path}/events`);
     const history = await late();
+    expect(parseWire(WorkerTimelineSnapshotSchema, history.data)).toEqual(history.data);
     expect(history).toMatchObject({
       id: workerAnswer.id,
       data: {
@@ -557,10 +593,12 @@ describe("txtbx daemon", () => {
       rootSnapshot.id,
       `${path}/events`,
     );
-    expect(await wrongScope()).toMatchObject({ event: "snapshot", data: { reset: true } });
+    const reset = await wrongScope();
+    expect(reset.event).toBe("snapshot");
+    expect(parseWire(WorkerTimelineSnapshotSchema, reset.data).reset).toBe(true);
     wrongScope.abort();
     const page = await fetch(`${daemon.url}${path}/timeline?before=${workerAnswer.id}`);
-    expect(await page.json()).toMatchObject({
+    expect(parseWire(WorkerTimelinePageSchema, await page.json())).toMatchObject({
       hasMore: false,
       events: [
         eventWithItem({ type: "worker.prompt" }),
@@ -568,7 +606,8 @@ describe("txtbx daemon", () => {
         eventWithItem({ type: "worker.tool.result" }),
       ],
     });
-    expect(await (await fetch(`${daemon.url}/timeline`)).json()).toMatchObject({
+    const rootPage = await fetch(`${daemon.url}/timeline`);
+    expect(parseWire(TimelinePageSchema, await rootPage.json())).toMatchObject({
       events: [
         eventWithItem({ type: "user.prompt" }),
         started.data,
@@ -965,7 +1004,7 @@ function post(url: string, path: string, body?: object): Promise<Response> {
 async function expectAbort(url: string, status: "aborted" | "idle"): Promise<void> {
   const response = await post(url, "/abort");
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ status });
+  expect(parseWire(TxtbxAbortResultSchema, await response.json())).toEqual({ status });
 }
 
 async function expectHttpError(
@@ -975,7 +1014,9 @@ async function expectHttpError(
 ): Promise<void> {
   const response = await request;
   expect(response.status).toBe(status);
-  expect(await response.json()).toEqual({ error: expect.stringMatching(error) });
+  expect(parseWire(ErrorResponseSchema, await response.json())).toEqual({
+    error: expect.stringMatching(error),
+  });
 }
 
 function publish(runtime: TxtbxRuntime, title: string) {
@@ -1014,17 +1055,7 @@ async function nextDurableEvent(next: ReturnType<typeof eventReader>) {
 function readDelta({ event, id, data }: Awaited<ReturnType<ReturnType<typeof eventReader>>>) {
   expect(event).toBe("text.delta");
   expect(id).toBe("");
-  assert(
-    typeof data === "object" &&
-      data !== null &&
-      "itemId" in data &&
-      typeof data.itemId === "string" &&
-      "offset" in data &&
-      typeof data.offset === "number" &&
-      "delta" in data &&
-      typeof data.delta === "string",
-  );
-  return { itemId: data.itemId, offset: data.offset, delta: data.delta };
+  return parseWire(TextDeltaSchema, data);
 }
 
 function eventReader(response: Response) {

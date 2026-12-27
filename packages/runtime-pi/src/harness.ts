@@ -33,15 +33,16 @@ import type {
   CapabilityPolicy,
   CapabilityResult,
   JsonObject,
-  JsonValue,
   ModelRef,
-  PartialText,
   Principal,
   SurfaceArtifact,
   SurfaceArtifactInput,
   ThinkingLevel,
   TimelineItem,
+  TxtbxAbortResult,
+  TxtbxInspection,
   TxtbxLedger,
+  TxtbxRunResult,
   WorkerTimelineItem,
 } from "@txtbx/protocol";
 import { AbortProjectionDoc, AssignmentDoc, LedgerDoc } from "./documents.ts";
@@ -77,27 +78,6 @@ export type TxtbxRuntimeOptions = {
   readonly resume?: boolean | "on_run";
   readonly now?: () => Date;
   readonly onReport?: (report: Report) => void;
-};
-
-export type TxtbxRunResult = {
-  readonly status: "done" | "unanswered";
-  readonly answer: string;
-  readonly reason?: string;
-  readonly ledger: TxtbxLedger;
-};
-
-export type TxtbxAbortResult = { readonly status: "aborted" | "idle" };
-
-export type TxtbxInspection = {
-  readonly rootConversationId: string;
-  readonly cwd: string;
-  readonly coordinatorModel: ModelRef;
-  readonly workerModel: ModelRef;
-  readonly ledger: TxtbxLedger;
-  readonly liveTasks: number;
-  readonly queuedSubmissions: number;
-  readonly usage: JsonValue;
-  readonly partial: PartialText | null;
 };
 
 export type ApprovalAction = "approve" | "reject";
