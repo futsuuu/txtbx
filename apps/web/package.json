@@ -6,20 +6,33 @@
   "scripts": {
     "dev": "vp dev",
     "build": "tsc --noEmit && vp build",
-    "test": "vp test"
+    "test": "vp test --project unit --project components",
+    "test:browser": "vp test --project browser"
   },
   "dependencies": {
     "@openuidev/lang-core": "^1.4.2",
     "@solidjs/web": "catalog:",
+    "@streamdown/cjk": "catalog:",
     "@txtbx/protocol": "workspace:*",
     "@txtbx/surface-openui": "workspace:*",
+    "hast-util-sanitize": "catalog:",
+    "hast-util-to-html": "catalog:",
     "openui-solid": "^0.2.0",
+    "remark-gfm": "catalog:",
+    "remark-parse": "catalog:",
+    "remark-rehype": "catalog:",
+    "remend": "catalog:",
     "solid-js": "catalog:",
+    "unified": "catalog:",
+    "unist-util-visit": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
     "@types/node": "catalog:",
+    "@vitest/browser-playwright": "catalog:",
+    "happy-dom": "catalog:",
+    "playwright": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
   }

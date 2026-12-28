@@ -1,6 +1,7 @@
 import type { AssignmentRecord, WorkerTimelineItem } from "@txtbx/protocol";
 import { For, Show } from "solid-js";
 import { FeedControls, PartialMessage } from "./feed-controls.tsx";
+import { MarkdownMessage } from "./markdown-message.tsx";
 import { useTimeline, workerSchemas } from "./timeline-stream.ts";
 
 export function WorkerPanel(props: {
@@ -48,9 +49,7 @@ function workerItem(item: WorkerTimelineItem) {
     case "worker.message":
       return (
         <>
-          <Show when={item.text}>
-            <div class="plain">{item.text}</div>
-          </Show>
+          <Show when={item.text}>{(text) => <MarkdownMessage text={text()} />}</Show>
           <Show when={item.toolCalls.length > 0}>
             <div>Tools: {item.toolCalls.map(({ name }) => name).join(", ")}</div>
           </Show>

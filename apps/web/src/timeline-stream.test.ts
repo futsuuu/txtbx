@@ -1,25 +1,9 @@
 import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type { ApprovalRecord, TimelineItem } from "@txtbx/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { Source } from "../tests/event-source.ts";
 import { emptyTimeline, updateTimeline } from "./timeline-state.ts";
 import { rootSchemas, subscribeTimeline } from "./timeline-stream.ts";
-
-class Source extends EventTarget {
-  static connections: Array<Source> = [];
-  closed = false;
-  onerror?: (event: Event) => void;
-  onopen?: (event: Event) => void;
-  constructor(readonly url: string) {
-    super();
-    Source.connections.push(this);
-  }
-  close() {
-    this.closed = true;
-  }
-  frame(type: string, lastEventId: string, data: unknown) {
-    this.dispatchEvent(new MessageEvent(type, { lastEventId, data: JSON.stringify(data) }));
-  }
-}
 
 const cursor = (seq: number) => ({ logId: "root", seq });
 const snapshot = {

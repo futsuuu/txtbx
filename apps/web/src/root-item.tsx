@@ -2,6 +2,7 @@ import { ApprovalRecordSchema } from "@txtbx/protocol";
 import type { ApprovalRecord, TimelineItem } from "@txtbx/protocol";
 import { createSignal, Show } from "solid-js";
 import { errorMessage, post } from "./api.ts";
+import { MarkdownMessage } from "./markdown-message.tsx";
 import { Surface } from "./surface.tsx";
 
 export function RootItem(props: {
@@ -20,7 +21,7 @@ export function RootItem(props: {
         </div>
       );
     case "coordinator.message":
-      return <div class="plain">{item.text}</div>;
+      return <MarkdownMessage text={item.text} />;
     case "assignment":
       return (
         <div>
@@ -29,7 +30,7 @@ export function RootItem(props: {
           </button>{" "}
           <span>{item.record.status}</span>
           <Show when={item.record.report}>
-            <div class="plain">{item.record.report?.summary}</div>
+            {(report) => <MarkdownMessage text={report().summary} />}
           </Show>
         </div>
       );

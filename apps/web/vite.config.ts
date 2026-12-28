@@ -1,8 +1,40 @@
 import solid from "@solidjs/vite-plugin";
 import { defineConfig } from "vite-plus";
+import { playwright } from "vite-plus/test/browser-playwright";
 
 export default defineConfig({
   plugins: [solid()],
+  test: {
+    projects: [
+      { extends: true, test: { name: "unit", environment: "node", include: ["src/**/*.test.ts"] } },
+      {
+        extends: true,
+        test: {
+          name: "components",
+          environment: "happy-dom",
+          include: ["src/**/*.test.tsx"],
+          environmentOptions: {
+            happyDOM: { settings: { device: { prefersReducedMotion: "reduce" } } },
+          },
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "browser",
+          include: ["tests/**/*.browser.test.tsx"],
+          globalSetup: "./tests/browser-fixture.ts",
+          testTimeout: 15_000,
+          browser: {
+            enabled: true,
+            headless: true,
+            provider: playwright({ launchOptions: { executablePath: process.env.CHROME_BIN } }),
+            instances: [{ browser: "chromium", name: "browser" }],
+          },
+        },
+      },
+    ],
+  },
   server: {
     host: "127.0.0.1",
     cors: false,

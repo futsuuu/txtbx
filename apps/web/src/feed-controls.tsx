@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { MarkdownMessage } from "./markdown-message.tsx";
 import type { TimelineFeed } from "./timeline-stream.ts";
 
 export function FeedControls<Item extends { readonly itemId: string }>(props: {
@@ -27,5 +28,13 @@ export function FeedControls<Item extends { readonly itemId: string }>(props: {
 }
 
 export function PartialMessage(props: { text: string | undefined }) {
-  return <Show when={props.text}>{(text) => <li class="plain">{text()}</li>}</Show>;
+  return (
+    <Show when={props.text}>
+      {(text) => (
+        <li>
+          <MarkdownMessage text={text()} streaming />
+        </li>
+      )}
+    </Show>
+  );
 }

@@ -1,0 +1,55 @@
+import { beforeEach, expect, test } from "vite-plus/test";
+import { page } from "vite-plus/test/browser/context";
+import { App } from "../src/app.tsx";
+import { mount } from "./dom.ts";
+
+beforeEach(async () => {
+  const reset = await fetch("/api/__smoke", { method: "DELETE" });
+  expect(reset.status).toBe(204);
+});
+
+test("the browser blocks cross-origin reads of proxied snapshot and SSE responses", async () => {
+  const target = new URL(location.origin);
+  target.hostname = target.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  for (const path of ["/snapshot", "/events"]) {
+    await expect(fetch(new URL(`/api${path}`, target))).rejects.toThrow(TypeError);
+  }
+
+  const result = await fetch("/api/__smoke");
+  expect(result.ok).toBe(true);
+  expect(await result.json()).toMatchObject({
+    crossOrigin: [
+      { path: "/snapshot", origin: location.origin },
+      { path: "/events", origin: location.origin },
+    ],
+  });
+});
+
+test("preserves POST authority and resumes native SSE from the last applied cursor", async () => {
+  mount(() => <App />);
+  await expect
+    .element(page.getByText("Incompatible timeline data", { exact: false }))
+    .toBeVisible();
+  await expect.element(page.getByText("Initial snapshot")).toBeVisible();
+  await page.getByRole("button", { name: "Abort" }).click();
+
+  await expect.element(page.getByText("Replayed row")).toBeVisible();
+  await expect.element(page.getByText("Skipped row")).not.toBeInTheDocument();
+
+  const disconnect = await fetch("/api/__smoke", { method: "POST" });
+  expect(disconnect.status).toBe(204);
+  await expect.element(page.getByText("Reset snapshot")).toBeVisible();
+  await expect.element(page.getByText("Replayed row")).not.toBeInTheDocument();
+
+  const result = await fetch("/api/__smoke");
+  expect(result.ok).toBe(true);
+  expect(await result.json()).toMatchObject({
+    aborts: [{ method: "POST", origin: location.origin, host: location.host }],
+    connections: [
+      { since: null, lastId: null },
+      { since: null, lastId: null },
+      { since: "coordinator:2", lastId: null },
+      { since: "coordinator:3", lastId: null },
+    ],
+  });
+});

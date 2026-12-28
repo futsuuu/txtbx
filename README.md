@@ -48,16 +48,23 @@ the txtbx root; it is not a sandbox.
 Run `vp run ready` to build, check, and test the workspace. A build is not
 required before starting the CLI or the web dev server.
 
-## Browser smoke test
+## Web tests
 
-After `vp install`, run from the repo root with Chromium available and ports
-7337 and 5179 free:
+Run `vp run @txtbx/web#test` for unit and component tests. These do not need
+Chromium or a running daemon.
+
+The Vite proxy and native SSE reconnection are tested separately in Vitest
+Browser Mode with Playwright. After `vp install`, run from the repo root with
+port 7337 free:
 
 ```bash
-CHROME_BIN=chromium node apps/web/tests/browser-smoke.mjs
+vp exec -F @txtbx/web playwright install chromium
+vp run --no-cache @txtbx/web#test:browser
 ```
 
-The test starts Vite and a local daemon API fixture; it needs no credentials.
+To use an existing Chromium binary, run
+`CHROME_BIN=/path/to/chromium vp run --no-cache @txtbx/web#test:browser`.
+The browser suite starts Vite and a local daemon API fixture; it needs no credentials.
 
 ## Daemon API
 
