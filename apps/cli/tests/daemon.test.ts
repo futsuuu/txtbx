@@ -1417,9 +1417,13 @@ describe("txtbx daemon", () => {
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const database = join(directory, "must-not-exist", "state.sqlite");
     const cli = (args: Array<string>, envUrl: string) =>
-      runCli(process.execPath, [cliPath, ...args, "--db", database, "--json"], {
-        env: { ...process.env, TXTBX_DAEMON_URL: envUrl },
-      });
+      runCli(
+        process.execPath,
+        ["--conditions=development", cliPath, ...args, "--db", database, "--json"],
+        {
+          env: { ...process.env, TXTBX_DAEMON_URL: envUrl },
+        },
+      );
     const run = await cli(
       ["run", "--daemon-url", daemon.url, "Inspect this workspace"],
       "http://127.0.0.1:1",

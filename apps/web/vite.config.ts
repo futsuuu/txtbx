@@ -3,6 +3,11 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   plugins: [solid()],
+  resolve: {
+    // Workspace packages expose TypeScript source under this condition,
+    // so the UI works without building their dist output first.
+    conditions: ["development", "module", "browser", "production"],
+  },
   server: {
     host: "127.0.0.1",
     cors: false,
