@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "ready": "vp run -r build && vp check && vp run -r test",
-    "txtbx": "node --conditions=development apps/cli/src/main.ts",
+    "txtbx": "node apps/cli/src/main.ts",
     "web": "vp run @txtbx/web#dev"
   },
   "devDependencies": {

@@ -11,7 +11,6 @@ part of the core.
 ```bash
 . "$HOME/.config/vite-plus/env"
 vp install
-vp run ready
 
 # deterministic demo, no credentials or network
 vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Inspect this workspace"
@@ -41,16 +40,19 @@ State defaults to `<cwd>/.txtbx/state.sqlite` (`--db` to change).
 resume pending work. `--read-only` grants workers only `read`, confined to
 the txtbx root; it is not a sandbox.
 
+Run `vp run ready` to build, check, and test the workspace. A build is not
+required before starting the CLI or the web dev server.
+
 ## Browser smoke test
 
-With Chromium available and ports 7337 and 5179 free, run from the repo root
-(after building the workspace with `vp run ready`):
+After `vp install`, run from the repo root with Chromium available and ports
+7337 and 5179 free:
 
 ```bash
 CHROME_BIN=chromium node apps/web/tests/browser-smoke.mjs
 ```
 
-The test starts Vite and a fake daemon; it needs no credentials.
+The test starts Vite and a local daemon API fixture; it needs no credentials.
 
 ## Daemon API
 
