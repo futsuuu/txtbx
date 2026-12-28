@@ -9,6 +9,7 @@
   "scripts": {
     "build": "vp pack",
     "check": "vp check",
+    "dev": "node src/main.ts daemon --cwd ../.. --db ../../.txtbx/dev.sqlite",
     "start": "node src/main.ts",
     "test": "vp test"
   },
