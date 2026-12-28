@@ -16,7 +16,8 @@ vp install
 vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Inspect this workspace"
 vp run txtbx -- inspect --fake --cwd /tmp/txtbx-demo
 
-# start the web UI and daemon together using Pi credentials (Ctrl-C stops both)
+# start the web UI and daemon together using Pi credentials
+# quit Vite with q + Enter or Ctrl-C to stop both
 vp run dev
 # open the loopback URL printed by Vite; /api is proxied to 127.0.0.1:7337
 
@@ -36,9 +37,7 @@ vp run txtbx -- inspect --cwd "$PWD"
 by default; set `TXTBX_PI_AUTH_FILE` to an absolute path to use another file).
 Both roles default to `openai/gpt-6.2-sol`. The daemon runs workers from the
 repository root and stores development state in `.txtbx/dev.sqlite`.
-The bundled daemon needs port 7337 to be free. To use a separately configured
-daemon on that port, start it with `vp run txtbx -- daemon [options]` and then
-start only the UI with `vp run web` in another terminal.
+Vite starts and stops the daemon with the dev server. Port 7337 must be free.
 
 State otherwise defaults to `<cwd>/.txtbx/state.sqlite` (`--db` to change).
 `--model` / `--worker-model` accept `provider/modelId`. `inspect` does not

@@ -71,19 +71,50 @@ async function main(argv: Array<string>): Promise<number> {
     throw new UsageError("abort requires --daemon-url or TXTBX_DAEMON_URL");
   }
 
+  if (options.command === "daemon") {
+    return runDaemon(options);
+  }
+
   const runtime = await openRuntime(options);
   try {
-    if (options.command === "daemon") {
-      return await runDaemon(runtime, options);
-    }
     return await runClientCommand(options, localClient(runtime), `db=${options.databasePath}`);
   } finally {
     await runtime.close();
   }
 }
 
-async function runDaemon(runtime: TxtbxRuntime, options: Options): Promise<number> {
-  const daemon = await startDaemon(runtime, options);
+export function openCliDaemon(argv: Array<string>) {
+  return openConfiguredDaemon(parseOptions(["daemon", ...argv]));
+}
+
+async function openConfiguredDaemon(options: Options) {
+  const runtime = await openRuntime(options);
+  try {
+    const daemon = await startDaemon(runtime, options);
+    if (!daemon.loopback) {
+      process.stderr.write(
+        "[txtbx] Warning: the daemon API is unauthenticated and bound to a non-loopback address.\n",
+      );
+    }
+    process.stdout.write(`[txtbx] daemon listening at ${daemon.url}\n`);
+    let closing: Promise<void> | undefined;
+    return { close: () => (closing ??= close()) };
+
+    async function close(): Promise<void> {
+      try {
+        await daemon.close();
+      } finally {
+        await runtime.close();
+      }
+    }
+  } catch (error) {
+    await runtime.close();
+    throw error;
+  }
+}
+
+async function runDaemon(options: Options): Promise<number> {
+  const daemon = await openConfiguredDaemon(options);
   let stop: (() => void) | undefined;
   try {
     const stopped = new Promise<void>((resolve) => {
@@ -91,12 +122,6 @@ async function runDaemon(runtime: TxtbxRuntime, options: Options): Promise<numbe
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
     });
-    if (!daemon.loopback) {
-      process.stderr.write(
-        "[txtbx] Warning: the daemon API is unauthenticated and bound to a non-loopback address.\n",
-      );
-    }
-    process.stdout.write(`[txtbx] daemon listening at ${daemon.url}\n`);
     await stopped;
     return 0;
   } finally {
@@ -452,12 +477,14 @@ Options:
 
 class UsageError extends Error {}
 
-main(process.argv.slice(2)).then(
-  (code) => {
-    process.exitCode = code;
-  },
-  (error: unknown) => {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = error instanceof UsageError ? 2 : 1;
-  },
-);
+if (import.meta.main) {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error: unknown) => {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      process.exitCode = error instanceof UsageError ? 2 : 1;
+    },
+  );
+}

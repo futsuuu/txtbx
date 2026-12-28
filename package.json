@@ -4,10 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vp run --parallel -F @txtbx/cli -F @txtbx/web dev",
+    "dev": "vp run @txtbx/web#dev",
     "ready": "vp run -r build && vp check && vp run -r test",
-    "txtbx": "node apps/cli/src/main.ts",
-    "web": "vp run @txtbx/web#dev"
+    "txtbx": "node apps/cli/src/main.ts"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.3.0",

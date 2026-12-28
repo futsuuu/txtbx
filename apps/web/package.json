@@ -29,6 +29,7 @@
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
+    "@txtbx/cli": "workspace:*",
     "@types/node": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "happy-dom": "catalog:",
