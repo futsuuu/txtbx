@@ -30,7 +30,6 @@ import {
   DEFAULT_CAPABILITY_POLICY,
   toJsonValue,
 } from "@txtbx/core";
-import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type {
   ApprovalRecord,
   CapabilityInvocation,
@@ -43,6 +42,7 @@ import type {
   RunState,
   SurfaceArtifact,
   SurfaceArtifactInput,
+  SurfaceArtifacts,
   SurfaceCapabilityBinding,
   SurfaceEffect,
   ThinkingLevel,
@@ -53,7 +53,13 @@ import type {
   TxtbxRunResult,
   WorkerTimelineItem,
 } from "@txtbx/protocol";
-import { AbortProjectionDoc, AssignmentDoc, LedgerDoc, RunRequestsDoc } from "./documents.ts";
+import {
+  AbortProjectionDoc,
+  AssignmentDoc,
+  LedgerDoc,
+  RunRequestsDoc,
+  SurfaceArtifactsDoc,
+} from "./documents.ts";
 import {
   createCapabilityGuardExtension,
   createCoordinatorExtension,
@@ -282,15 +288,23 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     }, context);
   }
 
-  async function readLedger(): Promise<TxtbxLedger> {
-    return (await harness.snapshot(LedgerDoc, root.id, context)) ?? structuredClone(EMPTY_LEDGER);
+  function readLedgerAndSurfaces() {
+    // Separate snapshots can straddle a pending commit when only one document is cached.
+    return root.commit(async (tx) => {
+      // Detach the wire values from the transaction drafts.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const ledger = copyJson(await tx.doc(LedgerDoc, root.id)) as TxtbxLedger;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const surfaces = copyJson(await tx.doc(SurfaceArtifactsDoc, root.id)) as SurfaceArtifacts;
+      return { ledger, surfaces };
+    }, context);
   }
 
   async function invoke(
     invocation: CapabilityInvocation,
-    ledger: TxtbxLedger,
+    { ledger, surfaces }: { ledger: TxtbxLedger; surfaces: SurfaceArtifacts },
     {
-      binding = resolveSurfaceBinding(invocation, ledger),
+      binding = resolveSurfaceBinding(invocation, surfaces),
       passive = false,
       coalescePending = false,
     } = {},
@@ -314,7 +328,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         ? approvalRequired(approval)
         : decision.kind === "deny"
           ? denied(invocation, decision.reason)
-          : executeSurfaceCapability(invocation, ledger);
+          : executeSurfaceCapability(invocation, ledger, surfaces);
     // A renderer may read on mount, backfill, or refresh. Do not turn those reads into rows.
     if (passive && approval === undefined) {
       return result;
@@ -329,7 +343,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
               record.status === "pending" &&
               record.invocation.surfaceId === invocation.surfaceId &&
               record.invocation.surfaceBindingName === invocation.surfaceBindingName &&
-              resolveSurfaceBinding(record.invocation, ledger) === binding &&
+              resolveSurfaceBinding(record.invocation, surfaces) === binding &&
               isDeepStrictEqual(record.invocation.principal, invocation.principal) &&
               canonicalJson(record.invocation.arguments) === args,
           );
@@ -404,10 +418,10 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         // Pi settles submissions before the abort response records the ledger updates.
         await admission;
       }
-      const ledger = await readLedger();
+      const { ledger, surfaces } = await readLedgerAndSurfaces();
       if (settled.status === "done" && settled.type === "input") {
         const answer = await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
-        return { status: "done", answer: assistantEntryText(answer), ledger };
+        return { status: "done", answer: assistantEntryText(answer), ledger, surfaces };
       }
       return {
         status: "unanswered",
@@ -417,6 +431,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
             ? String(settled.reason)
             : settled.status,
         ledger,
+        surfaces,
       };
     },
 
@@ -451,8 +466,8 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     },
 
     async inspect() {
-      const [ledger, inspection, usage, rootAgent] = await Promise.all([
-        readLedger(),
+      const [{ ledger, surfaces }, inspection, usage, rootAgent] = await Promise.all([
+        readLedgerAndSurfaces(),
         harness.inspect(context),
         harness.usage(context),
         root.agent(context),
@@ -463,6 +478,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         coordinatorModel: rootAgent.model ?? options.coordinatorModel,
         workerModel,
         ledger,
+        surfaces,
         liveTasks: inspection.tasks.length,
         queuedSubmissions: inspection.submissions.length,
         usage: toJsonValue(usage),
@@ -477,22 +493,20 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         now: now(),
       });
       await root.commit(async (tx) => {
-        const ledger = (await tx.doc(LedgerDoc, root.id)) as {
-          surfaces: Record<string, SurfaceArtifact>;
-        };
-        ledger.surfaces = { ...ledger.surfaces, [artifact.id]: artifact };
+        const surfaces = await tx.doc(SurfaceArtifactsDoc, root.id);
+        surfaces[artifact.id] = artifact;
         await appendTimeline(tx, root.id, { type: "surface", itemId: artifact.id, artifact });
       }, context);
       return artifact;
     },
 
     async invokeSurfaceCapability(invocation) {
-      return invoke(invocation, await readLedger());
+      return invoke(invocation, await readLedgerAndSurfaces());
     },
 
     async invokeSurfaceTool(surfaceId, toolName, args = {}, { effect, passive } = {}) {
-      const ledger = await readLedger();
-      const artifact = lookupSurface(ledger, surfaceId);
+      const state = await readLedgerAndSurfaces();
+      const artifact = lookupSurface(state.surfaces, surfaceId);
       if (artifact === undefined) {
         throw new SurfaceToolLookupError("surface", surfaceId);
       }
@@ -519,13 +533,13 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
           surfaceBindingEffect: binding.effect,
           requestedAt: now().toISOString(),
         },
-        ledger,
+        state,
         { binding, passive: passive === true && binding.effect === "query", coalescePending: true },
       );
     },
 
     resolveApproval(id, action) {
-      // The current executors only read the ledger, so resolution and its outcome can commit together.
+      // Executors only read durable state, so resolution and its outcome can commit together.
       return root.commit<ApprovalResolution>(async (tx) => {
         const ledger = await tx.doc(LedgerDoc, root.id);
         const pending = Object.hasOwn(ledger.approvals, id) ? ledger.approvals[id] : undefined;
@@ -538,14 +552,19 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         // Detach the approval from the transaction draft before returning it.
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         const approval = copyJson(pending) as ApprovalRecord;
-        const resolved: ApprovalRecord = {
-          ...approval,
-          status: action === "approve" ? "approved" : "rejected",
-          decidedAt: now().toISOString(),
-          ...(action === "approve"
-            ? { result: executeApprovedInvocation(approval.invocation, ledger, policy) }
-            : {}),
-        };
+        const decidedAt = now().toISOString();
+        let resolved: ApprovalRecord;
+        if (action === "approve") {
+          const surfaces = await tx.doc(SurfaceArtifactsDoc, root.id);
+          resolved = {
+            ...approval,
+            status: "approved",
+            decidedAt,
+            result: executeApprovedInvocation(approval.invocation, ledger, surfaces, policy),
+          };
+        } else {
+          resolved = { ...approval, status: "rejected", decidedAt };
+        }
         ledger.approvals[id] = resolved;
         await appendTimeline(tx, root.id, { type: "approval", itemId: id, record: resolved });
         await appendTimeline(
@@ -619,15 +638,16 @@ function approvalRequired(approval: ApprovalRecord): CapabilityResult {
 function executeApprovedInvocation(
   invocation: CapabilityInvocation,
   ledger: TxtbxLedger,
+  surfaces: SurfaceArtifacts,
   policy: CapabilityPolicy,
 ): CapabilityResult {
-  const binding = resolveSurfaceBinding(invocation, ledger);
+  const binding = resolveSurfaceBinding(invocation, surfaces);
   const decision = decideCapability(invocation, {
     policy,
     ...(binding === undefined ? {} : { surfaceBinding: binding }),
   });
   if (decision.kind === "approval_required") {
-    return executeSurfaceCapability(invocation, ledger);
+    return executeSurfaceCapability(invocation, ledger, surfaces);
   }
   return denied(
     invocation,
@@ -637,7 +657,7 @@ function executeApprovedInvocation(
 
 function resolveSurfaceBinding(
   invocation: CapabilityInvocation,
-  ledger: TxtbxLedger,
+  surfaces: SurfaceArtifacts,
 ): SurfaceCapabilityBinding | undefined {
   if (
     invocation.surfaceId === undefined ||
@@ -646,7 +666,7 @@ function resolveSurfaceBinding(
   ) {
     return undefined;
   }
-  const bindings = lookupSurface(ledger, invocation.surfaceId)?.capabilities.filter(
+  const bindings = lookupSurface(surfaces, invocation.surfaceId)?.capabilities.filter(
     (candidate) =>
       candidate.capability === invocation.capability &&
       (invocation.surfaceBindingName === undefined ||
@@ -658,13 +678,14 @@ function resolveSurfaceBinding(
   return bindings?.length === 1 ? bindings[0] : undefined;
 }
 
-function lookupSurface(ledger: TxtbxLedger, id: string): SurfaceArtifact | undefined {
-  return Object.hasOwn(ledger.surfaces, id) ? ledger.surfaces[id] : undefined;
+function lookupSurface(surfaces: SurfaceArtifacts, id: string): SurfaceArtifact | undefined {
+  return Object.hasOwn(surfaces, id) ? surfaces[id] : undefined;
 }
 
 function executeSurfaceCapability(
   invocation: CapabilityInvocation,
   ledger: TxtbxLedger,
+  surfaces: SurfaceArtifacts,
 ): CapabilityResult {
   switch (invocation.capability) {
     case "txtbx.ledger.read":
@@ -679,7 +700,7 @@ function executeSurfaceCapability(
       return {
         status: "completed",
         invocationId: invocation.id,
-        value: copyJson(Object.values(ledger.surfaces)),
+        value: copyJson(Object.values(surfaces)),
       };
     default:
       return {

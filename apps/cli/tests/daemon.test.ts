@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
+import { createSurfaceArtifact, DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
 import {
   ApprovalRecordSchema,
   CapabilityResultSchema,
@@ -35,9 +35,9 @@ import {
   createScriptedDemoModels,
   DELEGATE_WORKER_TOOL,
   DEMO_MODEL,
-  LedgerDoc,
   openNodeSqliteStorage,
   openTxtbxRuntime,
+  SurfaceArtifactsDoc,
 } from "@txtbx/runtime-pi";
 import type { Storage, TxtbxRuntime } from "@txtbx/runtime-pi";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -61,7 +61,9 @@ describe("txtbx daemon", () => {
     const before = await runtime.inspect();
     const snapshot = await fetch(`${daemon.url}/snapshot`);
     expect(snapshot.status).toBe(200);
-    expect(parseWire(TxtbxInspectionSchema, await snapshot.json())).toEqual(before);
+    const inspection = parseWire(TxtbxInspectionSchema, await snapshot.json());
+    expect(inspection).toEqual(before);
+    expect(inspection.surfaces).toEqual({ [surface.id]: surface });
 
     await expectHttpError(
       post(daemon.url, "/invoke", { surfaceId: "constructor", tool: "missing" }),
@@ -605,7 +607,7 @@ describe("txtbx daemon", () => {
     const duplicate = await runDemo();
     expect(duplicate.status).toBe(200);
     expect(await duplicate.json()).toEqual(result);
-    const surface = Object.values((await runtime.inspect()).ledger.surfaces)[0];
+    const [surface] = Object.values(result.surfaces);
     const query = await post(daemon.url, "/invoke", {
       surfaceId: surface.id,
       tool: "list_assignments",
@@ -664,20 +666,24 @@ describe("txtbx daemon", () => {
     await expect(runtime.publishSurface(duplicateBindings)).rejects.toThrow(
       "duplicate surface capability: change",
     );
-    expect((await runtime.inspect()).ledger.surfaces).toEqual({});
+    expect((await runtime.inspect()).surfaces).toEqual({});
   });
 
-  it("uses the selected mutation binding for policy even on a legacy surface with duplicate names", async ({
+  it("uses the exact binding from the artifact index when names are ambiguous", async ({
     onTestFinished,
   }) => {
     const { daemon, runtime } = await openDaemon(onTestFinished, {
       ...DEFAULT_CAPABILITY_POLICY,
       surfaceMutationCapabilities: ["txtbx.assignments.list"],
     });
-    const surface = await runtime.publishSurface({ ...duplicateBindings, capabilities: [] });
-    // Seed what the old publisher stored after validating the untrimmed names.
+    const surface = createSurfaceArtifact(
+      { ...duplicateBindings, capabilities: [] },
+      { id: "surface-ambiguous", principal: { kind: "system", id: "test" } },
+    );
+    // Seed the index directly: the publisher rejects ambiguous names.
     await runtime.root.commit(async (tx) => {
-      (await tx.doc(LedgerDoc, runtime.root.id)).surfaces[surface.id] = {
+      const surfaces = await tx.doc(SurfaceArtifactsDoc, runtime.root.id);
+      surfaces[surface.id] = {
         ...surface,
         capabilities: duplicateBindings.capabilities.map((binding) => ({
           ...binding,
@@ -743,6 +749,31 @@ describe("txtbx daemon", () => {
       type: "invocation.result",
       capability: "txtbx.assignments.list",
     });
+  });
+
+  it("reads surfaces separately from the ledger through bound queries", async ({
+    onTestFinished,
+  }) => {
+    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const surface = await runtime.publishSurface({
+      format: "test",
+      version: "1",
+      payload: null,
+      capabilities: [
+        { name: "ledger", capability: "txtbx.ledger.read", effect: "query", approval: "never" },
+        { name: "surfaces", capability: "txtbx.surfaces.list", effect: "query", approval: "never" },
+      ],
+    });
+    const invoke = async (tool: string) => {
+      const response = await post(daemon.url, "/invoke", { surfaceId: surface.id, tool });
+      expect(response.status).toBe(200);
+      return parseWire(CapabilityResultSchema, await response.json());
+    };
+
+    const ledger = await invoke("ledger");
+    assert(ledger.status === "completed");
+    expect(ledger.value).toEqual({ version: 1, assignments: {}, approvals: {} });
+    expect(await invoke("surfaces")).toMatchObject({ status: "completed", value: [surface] });
   });
 
   it("coalesces equivalent pending mutation requests concurrently and after restart", async ({
@@ -885,9 +916,13 @@ describe("txtbx daemon", () => {
       data: {
         reset: false,
         ledger: (await runtime.inspect()).ledger,
-        timeline: { events: [eventWithItem({ type: "surface", itemId: surface.id })] },
+        timeline: {
+          events: [eventWithItem({ type: "surface", itemId: surface.id, artifact: surface })],
+        },
       },
     });
+    expect(firstFrame.data).not.toHaveProperty("surfaces");
+    expect(firstFrame.data).not.toHaveProperty("ledger.surfaces");
 
     const run = post(daemon.url, "/run", { prompt: "Inspect this workspace" });
     expect(await nextEvent()).toMatchObject({
@@ -1429,7 +1464,7 @@ describe("txtbx daemon", () => {
     expect(JSON.parse(abort.stdout)).toEqual({ status: "idle" });
     const inspection = await cli(["inspect"], daemon.url);
     expect(JSON.parse(inspection.stdout)).toEqual(await runtime.inspect());
-    const surface = Object.values((await runtime.inspect()).ledger.surfaces)[0];
+    const [surface] = Object.values((await runtime.inspect()).surfaces);
     const invoke = await cli(
       ["invoke", "--surface", surface.id, "--tool", "list_assignments"],
       daemon.url,
@@ -1438,6 +1473,34 @@ describe("txtbx daemon", () => {
     await expect(access(join(directory, "must-not-exist"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+  });
+
+  it("inspects and invokes stored artifacts from the local CLI after reopening SQLite", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-local-cli-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const cli = (...args: Array<string>) =>
+      runCli(process.execPath, [cliPath, ...args, "--fake", "--cwd", directory], {
+        env: { ...process.env, TXTBX_DAEMON_URL: undefined },
+      });
+
+    const run = await cli("run", "Inspect this workspace");
+    expect(run.stdout).toContain("assignments=1 surfaces=1");
+    const inspection = await cli("inspect", "--json");
+    const parsed = parseWire(TxtbxInspectionSchema, JSON.parse(inspection.stdout));
+    const [surface] = Object.values(parsed.surfaces);
+    expect(surface?.format).toBe("openui");
+    expect(run.stdout).toContain(surface.id);
+    const result = await cli(
+      "invoke",
+      "--surface",
+      surface.id,
+      "--tool",
+      "list_assignments",
+      "--json",
+    );
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "completed" });
   });
 });
 

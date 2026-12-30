@@ -67,7 +67,7 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
 
 ## Daemon API
 
-- `GET /health`, `GET /snapshot` — liveness and current state.
+- `GET /health`, `GET /snapshot` — liveness and inspection (ledger and surface index).
 - `POST /run` — submit a prompt. Retrying with the same `requestId` and
   exact prompt reuses the original run, even after restart. If a legacy
   queued run was aborted before its prompt reached the transcript, the

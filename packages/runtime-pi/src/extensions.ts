@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { copyJson } from "@earendil-works/chord/json";
 import { defineExtension, defineTool, hook, section, ToolTask } from "@earendil-works/pi-durable";
 import type { ConversationId, Extension } from "@earendil-works/pi-durable";
 import { arr, int, obj, oneOf, opt, str, unknown, unsafe } from "@earendil-works/pi-schema";
@@ -15,7 +16,7 @@ import {
 import { TOOL_CAPABILITIES } from "@txtbx/protocol";
 import type { CapabilityPolicy, ModelRef, SurfaceArtifact, WorkerReport } from "@txtbx/protocol";
 import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
-import { AssignmentDoc, LedgerDoc } from "./documents.ts";
+import { AssignmentDoc, SurfaceArtifactsDoc } from "./documents.ts";
 import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
 
@@ -119,13 +120,13 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
       assertCoordinatorCapability(options.policy, "txtbx.surface.publish");
       const rootConversationId = options.rootConversationId();
       const artifact = await api.commit(async (tx) => {
-        const ledger = (await tx.doc(LedgerDoc, rootConversationId)) as {
-          surfaces: Record<string, SurfaceArtifact>;
-        };
+        const surfaces = await tx.doc(SurfaceArtifactsDoc, rootConversationId);
         const id = `surface-${api.taskId}`;
-        const existing = ledger.surfaces[id];
+        const existing = surfaces[id];
         if (existing !== undefined) {
-          return existing;
+          // Detach the replayed artifact from the transaction draft.
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          return copyJson(existing) as SurfaceArtifact;
         }
         const created = createSurfaceArtifact(
           {
@@ -145,7 +146,7 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
             now: now(),
           },
         );
-        ledger.surfaces = { ...ledger.surfaces, [id]: created };
+        surfaces[id] = created;
         await appendTimeline(tx, rootConversationId, {
           type: "surface",
           itemId: id,

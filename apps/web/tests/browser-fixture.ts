@@ -12,7 +12,7 @@ const snapshot = (seq: number, text: string, reset = false) => ({
   cursor: cursor(seq),
   reset,
   partial: null,
-  ledger: { version: 1, assignments: {}, approvals: {}, surfaces: {} },
+  ledger: { version: 1, assignments: {}, approvals: {} },
   timeline: { events: [message(seq, text)], hasMore: false, nextBefore: null },
 });
 

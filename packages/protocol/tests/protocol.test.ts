@@ -9,6 +9,7 @@ import {
   parseWire,
   RunRequestSchema,
   safeParseWire,
+  SurfaceArtifactsSchema,
   TextClearSchema,
   TextDeltaSchema,
   TimelineItemSchema,
@@ -130,7 +131,7 @@ function page(items: ReadonlyArray<unknown>) {
 
 describe("protocol constants", () => {
   it("starts with an empty versioned ledger", () => {
-    expect(EMPTY_LEDGER).toEqual({ version: 1, assignments: {}, surfaces: {}, approvals: {} });
+    expect(EMPTY_LEDGER).toEqual({ version: 1, assignments: {}, approvals: {} });
     expect(TOOL_CAPABILITIES).toEqual(["read", "write", "edit", "bash"]);
   });
 });
@@ -151,13 +152,24 @@ describe("ledger wire schemas", () => {
   it.each(["constructor", "prototype", "__proto__"])("rejects the ledger ID %s", (id) => {
     for (const [map, entry] of [
       ["assignments", assignment],
-      ["surfaces", surface],
       ["approvals", approval],
     ] as const) {
       expect(
         safeParseWire(TxtbxLedgerSchema, { ...EMPTY_LEDGER, [map]: { [id]: entry } }).success,
       ).toBe(false);
     }
+  });
+});
+
+describe("surface artifact index schema", () => {
+  it("parses ID-keyed surface artifacts separately from the ledger", () => {
+    const surfaces = { s1: surface };
+    expect(parseWire(SurfaceArtifactsSchema, surfaces)).toEqual(surfaces);
+    expect(parseWire(TxtbxLedgerSchema, { ...EMPTY_LEDGER, surfaces })).toEqual(EMPTY_LEDGER);
+  });
+
+  it.each(["constructor", "prototype", "__proto__"])("rejects the artifact ID %s", (id) => {
+    expect(safeParseWire(SurfaceArtifactsSchema, { [id]: surface }).success).toBe(false);
   });
 });
 
@@ -183,7 +195,6 @@ describe("timeline wire schemas", () => {
       ledger: {
         version: 1,
         assignments: { a1: assignment },
-        surfaces: { s1: surface },
         approvals: { p1: approval },
       },
       timeline: page(rootItems),

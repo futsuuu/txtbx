@@ -17,6 +17,7 @@ test("retries the same submission after losing a run response", async () => {
         answer: "",
         reason: "aborted",
         ledger: EMPTY_LEDGER,
+        surfaces: {},
       }),
     );
   vi.stubGlobal("fetch", fetch);

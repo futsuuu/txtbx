@@ -1,5 +1,10 @@
 export { createScriptedDemoModels, DEMO_MODEL } from "./demo-models.ts";
-export { AssignmentDoc, LedgerDoc, type AssignmentDocument } from "./documents.ts";
+export {
+  AssignmentDoc,
+  LedgerDoc,
+  SurfaceArtifactsDoc,
+  type AssignmentDocument,
+} from "./documents.ts";
 export {
   createCapabilityGuardExtension,
   createCoordinatorExtension,

@@ -150,7 +150,7 @@ async function runClientCommand(
         `${result.answer || `(${result.status}: ${result.reason ?? "no answer"})`}\n`,
       );
       const assignments = Object.values(result.ledger.assignments);
-      const surfaces = Object.values(result.ledger.surfaces);
+      const surfaces = Object.values(result.surfaces);
       process.stdout.write(
         `\n[txtbx] assignments=${assignments.length} surfaces=${surfaces.length} ${target}\n`,
       );
@@ -188,7 +188,7 @@ async function runClientCommand(
           `coordinator: ${formatModel(inspection.coordinatorModel)}`,
           `worker (invocation default): ${formatModel(inspection.workerModel)}`,
           `assignments: ${Object.keys(inspection.ledger.assignments).length}`,
-          `surfaces: ${Object.keys(inspection.ledger.surfaces).length}`,
+          `surfaces: ${Object.keys(inspection.surfaces).length}`,
           `pending approvals: ${Object.values(inspection.ledger.approvals).filter((approval) => approval.status === "pending").length}`,
           `live tasks: ${inspection.liveTasks}`,
           `queued submissions: ${inspection.queuedSubmissions}`,
@@ -215,7 +215,9 @@ function localClient(runtime: TxtbxRuntime): TxtbxClient {
     inspect: () => runtime.inspect(),
     async invoke(surfaceId, toolName, args) {
       const inspection = await runtime.inspect();
-      const artifact = inspection.ledger.surfaces[surfaceId];
+      const artifact = Object.hasOwn(inspection.surfaces, surfaceId)
+        ? inspection.surfaces[surfaceId]
+        : undefined;
       if (artifact === undefined) {
         throw new UsageError(`unknown surface: ${surfaceId}`);
       }

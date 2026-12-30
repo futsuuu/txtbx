@@ -32,7 +32,7 @@ runtime spine (conversations, tasks, documents, recovery).
   It returns `200` with `{"status":"aborted"}` after cancellation settles,
   or `{"status":"idle"}` if nothing was stopped. Cancelled `/run` requests
   return `unanswered` with reason `aborted`; they are not resumed by a new
-  prompt or after restart. `POST /invoke` uses the stored surface binding.
+  prompt or after restart.
   Timeline delivery uses SSE; commands stay on HTTP. Browser writes must
   come from the exact HTTP origin for the request's loopback `Host`
   (`127.0.0.1`, `localhost`, or `[::1]`), preserved through Vite. If sent,
@@ -42,10 +42,17 @@ runtime spine (conversations, tasks, documents, recovery).
 
 ## Timeline delivery
 
-The ledger holds current assignments, surfaces, and approvals. An append-only
-UI timeline projects root prompts and coordinator text from durable messages;
-assignment, surface, and approval entries are written in the same commits as
-ledger changes. Invocation entries record outcomes without query payloads.
+The ledger holds current assignments and approvals. Immutable surfaces are
+stored by ID in a separate Pi Durable document, which `POST /invoke` uses to
+resolve bindings. `/snapshot` and `/run` return that index as top-level
+`surfaces`. SSE embeds artifacts in timeline items instead, including on initial
+load and backfill. `txtbx.ledger.read` no longer returns surfaces; use
+`txtbx.surfaces.list` to list them.
+
+An append-only UI timeline projects root prompts and coordinator text from
+durable messages. Assignment and approval entries commit with ledger changes;
+surface entries commit with artifact publication.
+Invocation entries record outcomes without query payloads.
 Renderer reads can still run on historical surfaces. A `/invoke` caller can
 mark a read `passive: true` to omit its invocation row; this only applies to
 query bindings. An explicit query is logged even with `effect: "query"`.

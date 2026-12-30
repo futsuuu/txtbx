@@ -1,5 +1,6 @@
 import { EMPTY_LEDGER } from "@txtbx/protocol";
-import type { ApprovalRecord, AssignmentRecord } from "@txtbx/protocol";
+import type { ApprovalRecord, AssignmentRecord, TimelineItem } from "@txtbx/protocol";
+import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { button, findButton, mount } from "../tests/dom.ts";
@@ -89,6 +90,29 @@ test("keeps prompts literal and updates streamed Markdown without replacing unch
   expect(container.querySelectorAll(".markdown h2")).toHaveLength(1);
 });
 
+test("renders artifacts embedded in the snapshot timeline and live events", () => {
+  const container = mount(() => <App />);
+  const [root] = Source.connections;
+  root.frame("snapshot", "root:1", {
+    cursor: cursor(1),
+    reset: false,
+    partial: null,
+    ledger: EMPTY_LEDGER,
+    timeline: timeline([{ cursor: cursor(1), item: surfaceItem("stored", "Stored surface") }]),
+  });
+  flush();
+  expect(container.querySelector(".surface")?.textContent).toContain("Stored surface");
+
+  root.frame("timeline", "root:2", {
+    cursor: cursor(2),
+    item: surfaceItem("live", "Live surface"),
+  });
+  flush();
+  expect([...container.querySelectorAll(".surface")].map((element) => element.textContent)).toEqual(
+    ["Stored surface", "Live surface"],
+  );
+});
+
 test("keeps the worker feed mounted through a coordinator reset and restores coordinator controls", () => {
   const container = mount(() => <App />);
   const [root] = Source.connections;
@@ -170,3 +194,20 @@ test("keeps the worker feed mounted through a coordinator reset and restores coo
     "not_implemented: No executor yet",
   );
 });
+
+function surfaceItem(id: string, text: string): TimelineItem {
+  return {
+    type: "surface",
+    itemId: id,
+    artifact: {
+      id,
+      format: OPENUI_SURFACE_FORMAT,
+      version: OPENUI_SURFACE_VERSION,
+      payload: { program: `root = Text(${JSON.stringify(text)})` },
+      capabilities: [],
+      createdBy: { kind: "coordinator", id: "1" },
+      createdAt: day,
+      revision: 1,
+    },
+  };
+}

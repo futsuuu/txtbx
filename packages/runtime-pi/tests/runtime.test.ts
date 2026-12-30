@@ -1,23 +1,26 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { LiveDoc } from "@earendil-works/pi-durable";
+import { LiveDoc, ToolResultEntry } from "@earendil-works/pi-durable";
 import { DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
 import {
   createMemoryStorage,
   createScriptedDemoModels,
   DELEGATE_WORKER_TOOL,
   DEMO_MODEL,
+  LedgerDoc,
   openNodeSqliteStorage,
   openTxtbxRuntime,
+  PUBLISH_SURFACE_TOOL,
+  SurfaceArtifactsDoc,
 } from "../src/index.ts";
 
 describe("txtbx Pi Durable runtime", () => {
-  it("delegates to a worker, publishes a surface, and persists the ledger", async () => {
+  it("persists worker and approval state separately from published surface artifacts", async () => {
     const directory = await mkdtemp(join(tmpdir(), "txtbx-runtime-"));
     const databasePath = join(directory, "state.sqlite");
     try {
@@ -45,11 +48,14 @@ describe("txtbx Pi Durable runtime", () => {
         "worker.message",
       ]);
 
-      const surfaces = Object.values(result.ledger.surfaces);
+      expect(result.ledger).not.toHaveProperty("surfaces");
+      const surfaces = Object.values(result.surfaces);
       expect(surfaces).toHaveLength(1);
-      expect(surfaces[0]?.format).toBe("openui");
-
-      const surface = surfaces[0];
+      const [surface] = surfaces;
+      expect(surface).toMatchObject({
+        format: "openui",
+        createdBy: { kind: "coordinator", id: String(runtime.root.id) },
+      });
       const query = await runtime.invokeSurfaceCapability({
         id: "query-1",
         principal: { kind: "surface", id: `openui:${surface.id}`, surfaceId: surface.id },
@@ -78,15 +84,177 @@ describe("txtbx Pi Durable runtime", () => {
         coordinatorModel: DEMO_MODEL,
         workerModel: DEMO_MODEL,
       });
-      const inspection = await reopened.inspect();
-      expect(Object.keys(inspection.ledger.assignments)).toHaveLength(1);
-      expect(Object.keys(inspection.ledger.surfaces)).toHaveLength(1);
-      expect(Object.values(inspection.ledger.approvals)[0]?.status).toBe("pending");
-      expect(await (await reopened.workerTimeline(assignmentId))?.page()).toEqual(workerHistory);
-      await reopened.close();
+      try {
+        const inspection = await reopened.inspect();
+        expect(inspection.ledger).not.toHaveProperty("surfaces");
+        expect(Object.keys(inspection.ledger.assignments)).toHaveLength(1);
+        expect(Object.values(inspection.ledger.approvals)[0]?.status).toBe("pending");
+        expect(inspection.surfaces).toEqual({ [surface.id]: surface });
+        expect(
+          await reopened.harness.snapshot(
+            SurfaceArtifactsDoc,
+            reopened.root.id,
+            BACKGROUND_CONTEXT,
+          ),
+        ).toEqual(inspection.surfaces);
+        expect((await reopened.timeline.page())?.events.map(({ item }) => item)).toContainEqual({
+          type: "surface",
+          itemId: surface.id,
+          artifact: surface,
+        });
+        expect(await (await reopened.workerTimeline(assignmentId))?.page()).toEqual(workerHistory);
+        await expect(
+          reopened.invokeSurfaceTool(surface.id, "list_assignments"),
+        ).resolves.toMatchObject({
+          status: "completed",
+          value: assignments,
+        });
+      } finally {
+        await reopened.close();
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it("inspects a consistent ledger and surface index during a pending commit", async ({
+    onTestFinished,
+  }) => {
+    const storage = createMemoryStorage();
+    const runtime = await openTxtbxRuntime({
+      storage,
+      models: createScriptedDemoModels(),
+      cwd: process.cwd(),
+      coordinatorModel: DEMO_MODEL,
+      resume: false,
+    });
+    const writeStarted = latch();
+    const releaseWrite = latch();
+    onTestFinished(async () => {
+      releaseWrite.resolve();
+      await runtime.close();
+    });
+    // Publication warms the surface index without creating the ledger.
+    const existing = await runtime.publishSurface({ format: "test", version: "1", payload: null });
+    const added = { ...existing, id: "surface-added" };
+    const commit = storage.commit.bind(storage);
+    vi.spyOn(storage, "commit").mockImplementationOnce(async (...args) => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return commit(...args);
+    });
+    const write = runtime.root.commit(async (tx) => {
+      const ledger = await tx.doc(LedgerDoc, runtime.root.id);
+      const surfaces = await tx.doc(SurfaceArtifactsDoc, runtime.root.id);
+      surfaces[added.id] = added;
+      ledger.approvals["approval-list"] = {
+        id: "approval-list",
+        invocation: {
+          id: "list",
+          principal: { kind: "surface", id: existing.id, surfaceId: existing.id },
+          capability: "txtbx.surfaces.list",
+          arguments: {},
+          requestedAt: added.createdAt,
+        },
+        status: "approved",
+        reason: "test approval",
+        createdAt: added.createdAt,
+        decidedAt: added.createdAt,
+        result: { status: "completed", invocationId: "list", value: [existing, added] },
+      };
+    }, BACKGROUND_CONTEXT);
+
+    await Promise.race([writeStarted.promise, write]);
+    // A cold ledger snapshot queues behind the write, but a cached index snapshot would not.
+    const inspection = runtime.inspect();
+    releaseWrite.resolve();
+    await write;
+    const { ledger, surfaces } = await inspection;
+    expect(ledger.approvals["approval-list"]?.result).toMatchObject({ value: [existing, added] });
+    expect(surfaces).toEqual({ [existing.id]: existing, [added.id]: added });
+  });
+
+  it("replays an interrupted publication without duplicating its artifact or timeline item", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-publication-recovery-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const databasePath = join(directory, "state.sqlite");
+    const faux = fauxProvider({
+      provider: DEMO_MODEL.provider,
+      models: [{ id: DEMO_MODEL.modelId, name: "surface publisher" }],
+    });
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall(PUBLISH_SURFACE_TOOL, { format: "test", version: "1", payload: { count: 1 } }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Published"),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const runtimeOptions = {
+      models,
+      cwd: directory,
+      coordinatorModel: DEMO_MODEL,
+      resume: "on_run" as const,
+    };
+    const storage = await openNodeSqliteStorage(databasePath);
+    const commit = storage.commit.bind(storage);
+    const interruption = new Error("interrupted before recording the tool result");
+    vi.spyOn(storage, "commit").mockImplementation(async (batches, receive, context) => {
+      // Reject the result write, not the preceding artifact and timeline commit.
+      if (
+        batches.some((batch) =>
+          batch.some((write) => write.type === "entry" && ToolResultEntry.is(write.value)),
+        )
+      ) {
+        throw interruption;
+      }
+      return commit(batches, receive, context);
+    });
+
+    const original = await openTxtbxRuntime({ ...runtimeOptions, storage });
+    const prompt = "Publish a surface";
+    const request = { requestId: "publish-once" };
+    try {
+      await expect(original.run(prompt, request)).rejects.toThrow();
+      expect(await original.harness.closed).toEqual({ kind: "failed", error: interruption });
+    } finally {
+      await original.close();
+    }
+
+    const reopened = await openTxtbxRuntime({
+      ...runtimeOptions,
+      storage: await openNodeSqliteStorage(databasePath),
+    });
+    onTestFinished(() => reopened.close());
+    const { surfaces } = await reopened.inspect();
+    const artifacts = Object.values(surfaces);
+    expect(artifacts).toHaveLength(1);
+    const [artifact] = artifacts;
+    const surfaceItem = { type: "surface", itemId: artifact.id, artifact };
+    const surfaceItems = async () =>
+      (await reopened.timeline.page())?.events
+        .map(({ item }) => item)
+        .filter((item) => item.type === "surface");
+    expect(await surfaceItems()).toEqual([surfaceItem]);
+    expect((await reopened.root.context(BACKGROUND_CONTEXT)).entries.some(ToolResultEntry.is)).toBe(
+      false,
+    );
+
+    const result = await reopened.run(prompt, request);
+    expect(result).toMatchObject({ status: "done", answer: "Published" });
+    expect(result.surfaces).toEqual(surfaces);
+    expect(await surfaceItems()).toEqual([surfaceItem]);
+    const { messages } = await reopened.root.context(BACKGROUND_CONTEXT);
+    expect(messages.filter((message) => message.role === "toolResult")).toMatchObject([
+      {
+        toolName: PUBLISH_SURFACE_TOOL,
+        isError: false,
+        content: [{ type: "text", text: expect.stringContaining(artifact.id) }],
+      },
+    ]);
   });
 
   it("repairs the ledger and timeline on reopen if Pi settled an abort before txtbx recorded it", async ({
@@ -479,3 +647,11 @@ describe("txtbx Pi Durable runtime", () => {
     }
   });
 });
+
+function latch() {
+  let resolve: (() => void) | undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve: () => resolve?.() };
+}

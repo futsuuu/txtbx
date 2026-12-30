@@ -222,7 +222,7 @@ export const ApprovalRecordSchema = readonlyObject({
 });
 export type ApprovalRecord = z.infer<typeof ApprovalRecordSchema>;
 
-function ledgerRecords<Entry extends z.ZodType>(entry: Entry) {
+function recordsById<Entry extends z.ZodType>(entry: Entry) {
   // Check the input before the record parser can silently strip __proto__.
   return z.preprocess(
     (input, ctx) => {
@@ -233,7 +233,7 @@ function ledgerRecords<Entry extends z.ZodType>(entry: Entry) {
       if (["constructor", "prototype", "__proto__"].some((key) => Object.hasOwn(input, key))) {
         ctx.addIssue({
           code: "custom",
-          message: "Ledger IDs cannot be constructor, prototype, or __proto__",
+          message: "IDs cannot be constructor, prototype, or __proto__",
         });
         return z.NEVER;
       }
@@ -245,18 +245,19 @@ function ledgerRecords<Entry extends z.ZodType>(entry: Entry) {
 
 export const TxtbxLedgerSchema = readonlyObject({
   version: z.literal(1),
-  assignments: ledgerRecords(AssignmentRecordSchema),
-  surfaces: ledgerRecords(SurfaceArtifactSchema),
-  approvals: ledgerRecords(ApprovalRecordSchema),
+  assignments: recordsById(AssignmentRecordSchema),
+  approvals: recordsById(ApprovalRecordSchema),
 });
 export type TxtbxLedger = z.infer<typeof TxtbxLedgerSchema>;
 
 export const EMPTY_LEDGER: TxtbxLedger = {
   version: 1,
   assignments: {},
-  surfaces: {},
   approvals: {},
 };
+
+export const SurfaceArtifactsSchema = recordsById(SurfaceArtifactSchema);
+export type SurfaceArtifacts = z.infer<typeof SurfaceArtifactsSchema>;
 
 export const TimelineCursorSchema = readonlyObject({ logId: z.string(), seq: nonnegativeInteger });
 export type TimelineCursor = z.infer<typeof TimelineCursorSchema>;
@@ -401,6 +402,7 @@ export const TxtbxRunResultSchema = readonlyObject({
   answer: z.string(),
   reason: z.string().optional(),
   ledger: TxtbxLedgerSchema,
+  surfaces: SurfaceArtifactsSchema,
 });
 export type TxtbxRunResult = z.infer<typeof TxtbxRunResultSchema>;
 
@@ -414,6 +416,7 @@ export const TxtbxInspectionSchema = readonlyObject({
   coordinatorModel: ModelRefSchema,
   workerModel: ModelRefSchema,
   ledger: TxtbxLedgerSchema,
+  surfaces: SurfaceArtifactsSchema,
   liveTasks: nonnegativeInteger,
   queuedSubmissions: nonnegativeInteger,
   usage: JsonValueSchema,

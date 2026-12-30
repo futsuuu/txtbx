@@ -2,6 +2,7 @@ import { defineDoc } from "@earendil-works/pi-durable";
 import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type {
   AssignmentStatus,
+  SurfaceArtifacts,
   TxtbxLedger,
   WorkerAssignment,
   WorkerReport,
@@ -14,6 +15,16 @@ export const LedgerDoc = defineDoc<TxtbxLedger>({
   history: "latest",
   fork: "initial",
   initial: () => structuredClone(EMPTY_LEDGER),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 32,
+});
+
+export const SurfaceArtifactsDoc = defineDoc<SurfaceArtifacts>({
+  kind: "txtbx.surface-artifacts",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 32,
 });
 
