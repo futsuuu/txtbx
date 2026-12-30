@@ -1,5 +1,5 @@
 import { EMPTY_LEDGER } from "@txtbx/protocol";
-import type { ApprovalRecord, AssignmentRecord, TimelineItem } from "@txtbx/protocol";
+import type { ApprovalRecord, TimelineItem, WorkRecord } from "@txtbx/protocol";
 import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -8,8 +8,8 @@ import { Source } from "../tests/event-source.ts";
 import { App } from "./app.tsx";
 
 const day = "2026-12-28T00:00:00.000Z";
-const assignment: AssignmentRecord = {
-  assignment: {
+const workRecord: WorkRecord = {
+  work: {
     id: "worker",
     objective: "Worker objective",
     context: "",
@@ -83,7 +83,7 @@ test("keeps prompts literal and updates streamed Markdown without replacing unch
 
   root.frame("timeline", "root:2", {
     cursor: cursor(2),
-    item: { type: "coordinator.message", itemId: "answer", text: prefix + delta + "mple.com)" },
+    item: { type: "orchestrator.message", itemId: "answer", text: prefix + delta + "mple.com)" },
   });
   flush();
   expect(container.querySelector(".markdown a")?.getAttribute("href")).toBe("https://example.com");
@@ -113,16 +113,16 @@ test("renders artifacts embedded in the snapshot timeline and live events", () =
   );
 });
 
-test("keeps the worker feed mounted through a coordinator reset and restores coordinator controls", () => {
+test("keeps the worker feed mounted through an orchestrator reset and restores orchestrator controls", () => {
   const container = mount(() => <App />);
   const [root] = Source.connections;
   root.frame("snapshot", "root:1", {
     cursor: cursor(1),
     reset: false,
     partial: null,
-    ledger: { ...EMPTY_LEDGER, assignments: { worker: assignment } },
+    ledger: { ...EMPTY_LEDGER, works: { worker: workRecord } },
     timeline: timeline([
-      { cursor: cursor(1), item: { type: "assignment", itemId: "worker", record: assignment } },
+      { cursor: cursor(1), item: { type: "work", itemId: "worker", record: workRecord } },
     ]),
   });
   root.frame("run.state", "", { active: true, queued: 0 });
@@ -132,9 +132,9 @@ test("keeps the worker feed mounted through a coordinator reset and restores coo
   flush();
 
   const worker = Source.connections[1];
-  expect(worker.url).toBe("/api/assignments/worker/events");
+  expect(worker.url).toBe("/api/works/worker/events");
   worker.frame("snapshot", "worker:1", {
-    assignmentId: "worker",
+    workId: "worker",
     cursor: cursor(1, "worker"),
     reset: false,
     partial: { itemId: "partial", text: "**Worker streaming" },
@@ -169,7 +169,7 @@ test("keeps the worker feed mounted through a coordinator reset and restores coo
     cursor: cursor(2),
     reset: true,
     partial: null,
-    ledger: { ...EMPTY_LEDGER, assignments: { worker: assignment }, approvals: { approval } },
+    ledger: { ...EMPTY_LEDGER, works: { worker: workRecord }, approvals: { approval } },
     timeline: timeline([
       { cursor: cursor(2), item: { type: "approval", itemId: "approval", record: approval } },
     ]),
@@ -182,15 +182,15 @@ test("keeps the worker feed mounted through a coordinator reset and restores coo
   expect(panel.querySelector(".markdown strong")?.textContent).toBe("Worker streaming");
   expect(Source.connections.map(({ url }) => url)).toEqual([
     "/api/events",
-    "/api/assignments/worker/events",
+    "/api/works/worker/events",
     "/api/events?since=root%3A1",
   ]);
 
-  button(panel, "Back to coordinator").click();
+  button(panel, "Back to orchestrator").click();
   flush();
   expect(worker.closed).toBe(true);
   expect(container.querySelector("textarea")?.closest("[hidden]")).toBeNull();
-  expect(container.querySelector('[aria-label="Coordinator timeline"]')?.textContent).toContain(
+  expect(container.querySelector('[aria-label="Orchestrator timeline"]')?.textContent).toContain(
     "not_implemented: No executor yet",
   );
 });
@@ -205,7 +205,7 @@ function surfaceItem(id: string, text: string): TimelineItem {
       version: OPENUI_SURFACE_VERSION,
       payload: { program: `root = Text(${JSON.stringify(text)})` },
       capabilities: [],
-      createdBy: { kind: "coordinator", id: "1" },
+      createdBy: { kind: "orchestrator", id: "1" },
       createdAt: day,
       revision: 1,
     },

@@ -11,7 +11,7 @@ const message = (
   logId = "root",
 ): Event<TimelineItem> => ({
   cursor: cursor(seq, logId),
-  item: { type: "coordinator.message", itemId, text },
+  item: { type: "orchestrator.message", itemId, text },
 });
 const page = (events: Page<TimelineItem>["events"], hasMore = false): Page<TimelineItem> => ({
   events,

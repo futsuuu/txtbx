@@ -140,7 +140,7 @@ export async function openTimeline(harness: Harness, root: Conversation, readPar
     root.id,
     logId,
     readPartial,
-    projectCoordinatorItem,
+    projectOrchestratorItem,
     async (tx) => {
       // Detach the immutable wire value from the transaction's draft.
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -153,13 +153,13 @@ export async function openTimeline(harness: Harness, root: Conversation, readPar
 export async function openWorkerTimeline(
   harness: Harness,
   root: Conversation,
-  assignmentId: string,
+  workId: string,
   readPartial: ReadPartial,
 ) {
   const ledger = await harness.snapshot(LedgerDoc, root.id, context);
   const childId =
-    ledger && Object.hasOwn(ledger.assignments, assignmentId)
-      ? ledger.assignments[assignmentId]?.workerConversationId
+    ledger && Object.hasOwn(ledger.works, workId)
+      ? ledger.works[workId]?.workerConversationId
       : undefined;
   if (childId === undefined) {
     return undefined;
@@ -169,7 +169,7 @@ export async function openWorkerTimeline(
   const conversationId = Number(childId) as ConversationId;
   const identity = await harness.snapshot(TimelineIdentity, conversationId, context);
   if (identity === undefined || identity.logId === "") {
-    throw new Error(`worker timeline missing for ${assignmentId}`);
+    throw new Error(`worker timeline missing for ${workId}`);
   }
   return createTimeline(
     harness,
@@ -179,7 +179,7 @@ export async function openWorkerTimeline(
     readPartial,
     projectWorkerItem,
     () => ({
-      assignmentId,
+      workId,
     }),
   );
 }
@@ -382,7 +382,7 @@ function isTimelineKind(entry: EntryRecord): boolean {
   );
 }
 
-function projectCoordinatorItem(entry: EntryRecord): TimelineItem | undefined {
+function projectOrchestratorItem(entry: EntryRecord): TimelineItem | undefined {
   if (TimelineEntry.is(entry)) {
     return entry.data;
   }
@@ -402,7 +402,7 @@ function projectCoordinatorItem(entry: EntryRecord): TimelineItem | undefined {
   ) {
     const text = extractText(message.content);
     if (text.trim() !== "") {
-      return { itemId: assistantItemId(entry), type: "coordinator.message", text };
+      return { itemId: assistantItemId(entry), type: "orchestrator.message", text };
     }
   }
   return undefined;

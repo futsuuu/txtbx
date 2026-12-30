@@ -9,7 +9,7 @@ export const DEMO_MODEL: ModelRef = { provider: "faux", modelId: "txtbx-demo" };
 
 /**
  * Deterministic model script for smoke tests and the CLI --fake mode.
- * It exercises coordinator -> worker -> surface publication -> synthesis
+ * It exercises orchestrator -> worker -> surface publication -> synthesis
  * without credentials or network access.
  */
 export function createScriptedDemoModels({
@@ -39,7 +39,8 @@ export function createScriptedDemoModels({
         evidence: [
           {
             kind: "observation",
-            summary: "The scripted worker attempted to read README.md in its isolated assignment.",
+            summary:
+              "The scripted worker attempted to read README.md in its isolated conversation.",
             reference: "txtbx demo",
           },
         ],
@@ -51,15 +52,15 @@ export function createScriptedDemoModels({
       fauxToolCall(PUBLISH_SURFACE_TOOL, {
         format: OPENUI_SURFACE_FORMAT,
         version: OPENUI_SURFACE_VERSION,
-        title: "txtbx assignments",
+        title: "txtbx work records",
         payload: {
           program:
-            'root = Stack(@Each(assignments, "row", Text(row.report.summary)))\nassignments = Query("list_assignments", {})',
+            'root = Stack(@Each(works, "row", Text(row.report.summary)))\nworks = Query("list_works", {})',
         },
         capabilities: [
           {
-            name: "list_assignments",
-            capability: "txtbx.assignments.list",
+            name: "list_works",
+            capability: "txtbx.works.list",
             effect: "query",
             approval: "never",
           },
@@ -74,7 +75,7 @@ export function createScriptedDemoModels({
       { stopReason: "toolUse" },
     ),
     fauxAssistantMessage(
-      "Demo complete: the coordinator delegated one isolated worker assignment, received its structured report, and published an OpenUI surface artifact without giving the surface ambient authority.",
+      "Demo complete: the orchestrator delegated work to one isolated worker, received its structured report, and published an OpenUI surface artifact without giving the surface ambient authority.",
     ),
   ]);
 

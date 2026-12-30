@@ -48,8 +48,8 @@ test("preserves POST authority and resumes native SSE from the last applied curs
     connections: [
       { since: null, lastId: null },
       { since: null, lastId: null },
-      { since: "coordinator:2", lastId: null },
-      { since: "coordinator:3", lastId: null },
+      { since: "orchestrator:2", lastId: null },
+      { since: "orchestrator:3", lastId: null },
     ],
   });
 });

@@ -12,17 +12,17 @@ import type {
   SurfaceArtifactInput,
   SurfaceCapabilityBinding,
   ToolCapability,
-  WorkerAssignment,
-  WorkerAssignmentInput,
   WorkerEvidence,
   WorkerReport,
   WorkerReportStatus,
+  WorkerWork,
+  WorkerWorkInput,
 } from "@txtbx/protocol";
 
 export const DEFAULT_CAPABILITY_POLICY: CapabilityPolicy = {
   allowedWorkerCapabilities: [...TOOL_CAPABILITIES],
   defaultWorkerCapabilities: ["read", "bash"],
-  surfaceQueryCapabilities: ["txtbx.ledger.read", "txtbx.assignments.list", "txtbx.surfaces.list"],
+  surfaceQueryCapabilities: ["txtbx.ledger.read", "txtbx.works.list", "txtbx.surfaces.list"],
   surfaceMutationCapabilities: ["txtbx.worker.delegate"],
   requireApprovalForSurfaceMutations: true,
 };
@@ -37,7 +37,7 @@ export class TxtbxValidationError extends Error {
   }
 }
 
-export type NormalizeAssignmentOptions = {
+export type NormalizeWorkerWorkOptions = {
   readonly id: string;
   readonly cwd: string;
   readonly model: ModelRef;
@@ -45,10 +45,10 @@ export type NormalizeAssignmentOptions = {
   readonly now?: Date;
 };
 
-export function normalizeWorkerAssignment(
-  input: WorkerAssignmentInput,
-  options: NormalizeAssignmentOptions,
-): WorkerAssignment {
+export function normalizeWorkerWork(
+  input: WorkerWorkInput,
+  options: NormalizeWorkerWorkOptions,
+): WorkerWork {
   const policy = options.policy ?? DEFAULT_CAPABILITY_POLICY;
   const issues: Array<string> = [];
   const objective = input.objective.trim();
@@ -97,22 +97,22 @@ export function normalizeWorkerAssignment(
   };
 }
 
-export function formatWorkerAssignmentPrompt(assignment: WorkerAssignment): string {
+export function formatWorkerWorkPrompt(work: WorkerWork): string {
   const criteria =
-    assignment.acceptanceCriteria.length === 0
+    work.acceptanceCriteria.length === 0
       ? "- Complete the objective and report concrete evidence."
-      : assignment.acceptanceCriteria.map((criterion) => `- ${criterion}`).join("\n");
-  const context = assignment.context.length === 0 ? "(none)" : assignment.context;
+      : work.acceptanceCriteria.map((criterion) => `- ${criterion}`).join("\n");
+  const context = work.context.length === 0 ? "(none)" : work.context;
 
   return [
-    "You are a txtbx worker. Work only on the assignment below.",
+    "You are a txtbx worker. Complete only the work described below.",
     "Do not delegate to another agent. Do not ask the user questions; report blockers instead.",
-    `Available tool capabilities: ${assignment.capabilities.join(", ") || "(none)"}.`,
+    `Available tool capabilities: ${work.capabilities.join(", ") || "(none)"}.`,
     "",
     "## Objective",
-    assignment.objective,
+    work.objective,
     "",
-    "## Context supplied by the coordinator",
+    "## Context supplied by the orchestrator",
     context,
     "",
     "## Acceptance criteria",
@@ -132,7 +132,7 @@ export function formatWorkerAssignmentPrompt(assignment: WorkerAssignment): stri
           },
         ],
         artifacts: [{ kind: "file", id: "path-or-id", title: "optional title" }],
-        uncertainties: ["anything the coordinator should not assume"],
+        uncertainties: ["anything the orchestrator should not assume"],
       },
       null,
       2,
@@ -250,8 +250,8 @@ export type CapabilityDecisionContext = {
 };
 
 /**
- * The coordinator is a router, not an executor. Workers receive only the
- * capabilities named in their assignment. Surfaces never receive ambient
+ * The orchestrator is a router, not an executor. Workers receive only the
+ * capabilities named in their work. Surfaces never receive ambient
  * authority: a binding names one capability, and mutations pass policy here
  * before any adapter executes them.
  */
@@ -270,12 +270,12 @@ export function decideCapability(
       };
     }
     if (!(context.workerCapabilities ?? []).includes(capability)) {
-      return { kind: "deny", reason: `worker assignment does not grant ${capability}` };
+      return { kind: "deny", reason: `${capability} is not granted for this work` };
     }
     if (!policy.allowedWorkerCapabilities.includes(capability)) {
       return { kind: "deny", reason: `host policy does not allow ${capability}` };
     }
-    return { kind: "allow", reason: "capability is granted by the worker assignment" };
+    return { kind: "allow", reason: "capability is granted for this work" };
   }
 
   if (invocation.principal.kind === "surface") {
@@ -297,10 +297,10 @@ export function decideCapability(
     return { kind: "allow", reason: "surface mutation is allowlisted without approval" };
   }
 
-  if (invocation.principal.kind === "coordinator") {
+  if (invocation.principal.kind === "orchestrator") {
     return capability === "txtbx.worker.delegate" || capability === "txtbx.surface.publish"
-      ? { kind: "allow", reason: "coordinator may delegate work and publish surfaces" }
-      : { kind: "deny", reason: "coordinator capability is not allowlisted" };
+      ? { kind: "allow", reason: "orchestrator may delegate work and publish surfaces" }
+      : { kind: "deny", reason: "orchestrator capability is not allowlisted" };
   }
 
   return invocation.principal.kind === "system"

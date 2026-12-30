@@ -15,8 +15,8 @@ describe("OpenUI surface adapter", () => {
         program: 'root = Text("hello")',
         tools: [
           {
-            name: "list_assignments",
-            capability: "txtbx.assignments.list",
+            name: "list_works",
+            capability: "txtbx.works.list",
             effect: "query",
             approval: "never",
           },
@@ -24,7 +24,7 @@ describe("OpenUI surface adapter", () => {
       },
       {
         id: "surface-1",
-        principal: { kind: "coordinator", id: "root" },
+        principal: { kind: "orchestrator", id: "root" },
         now: new Date("2026-12-26T00:00:00.000Z"),
       },
     );
@@ -33,11 +33,11 @@ describe("OpenUI surface adapter", () => {
 
     const invocation = openUiRequestToInvocation(artifact, {
       invocationId: "invocation-1",
-      toolName: "list_assignments",
+      toolName: "list_works",
       arguments: {},
       requestedAt: "2026-12-26T00:00:00.000Z",
     });
-    expect(invocation.capability).toBe("txtbx.assignments.list");
+    expect(invocation.capability).toBe("txtbx.works.list");
     expect(invocation.principal.kind).toBe("surface");
   });
 

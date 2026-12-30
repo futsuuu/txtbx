@@ -29,9 +29,9 @@ type Options = {
   prompt: string;
   cwd: string;
   databasePath: string;
-  coordinatorModel: ModelRef;
+  orchestratorModel: ModelRef;
   workerModel: ModelRef;
-  coordinatorThinkingLevel?: ThinkingLevel;
+  orchestratorThinkingLevel?: ThinkingLevel;
   workerThinkingLevel?: ThinkingLevel;
   authPath: string;
   fake: boolean;
@@ -149,15 +149,13 @@ async function runClientCommand(
       process.stdout.write(
         `${result.answer || `(${result.status}: ${result.reason ?? "no answer"})`}\n`,
       );
-      const assignments = Object.values(result.ledger.assignments);
+      const workRecords = Object.values(result.ledger.works);
       const surfaces = Object.values(result.surfaces);
       process.stdout.write(
-        `\n[txtbx] assignments=${assignments.length} surfaces=${surfaces.length} ${target}\n`,
+        `\n[txtbx] works=${workRecords.length} surfaces=${surfaces.length} ${target}\n`,
       );
-      for (const assignment of assignments) {
-        process.stdout.write(
-          `- ${assignment.assignment.id}: ${assignment.status} (${assignment.assignment.capabilities.join(",")})\n`,
-        );
+      for (const { work, status } of workRecords) {
+        process.stdout.write(`- ${work.id}: ${status} (${work.capabilities.join(",")})\n`);
       }
       for (const surface of surfaces) {
         process.stdout.write(`- ${surface.id}: ${surface.format}@${surface.version}\n`);
@@ -185,9 +183,9 @@ async function runClientCommand(
         [
           `root: ${inspection.rootConversationId}`,
           `cwd: ${inspection.cwd}`,
-          `coordinator: ${formatModel(inspection.coordinatorModel)}`,
+          `orchestrator: ${formatModel(inspection.orchestratorModel)}`,
           `worker (invocation default): ${formatModel(inspection.workerModel)}`,
-          `assignments: ${Object.keys(inspection.ledger.assignments).length}`,
+          `works: ${Object.keys(inspection.ledger.works).length}`,
           `surfaces: ${Object.keys(inspection.surfaces).length}`,
           `pending approvals: ${Object.values(inspection.ledger.approvals).filter((approval) => approval.status === "pending").length}`,
           `live tasks: ${inspection.liveTasks}`,
@@ -253,11 +251,11 @@ async function openRuntime(options: Options): Promise<TxtbxRuntime> {
     storage,
     models,
     cwd: options.cwd,
-    coordinatorModel: options.fake ? DEMO_MODEL : options.coordinatorModel,
+    orchestratorModel: options.fake ? DEMO_MODEL : options.orchestratorModel,
     workerModel: options.fake ? DEMO_MODEL : options.workerModel,
-    ...(options.coordinatorThinkingLevel === undefined
+    ...(options.orchestratorThinkingLevel === undefined
       ? {}
-      : { coordinatorThinkingLevel: options.coordinatorThinkingLevel }),
+      : { orchestratorThinkingLevel: options.orchestratorThinkingLevel }),
     ...(options.workerThinkingLevel === undefined
       ? {}
       : { workerThinkingLevel: options.workerThinkingLevel }),
@@ -298,7 +296,7 @@ function parseOptions(argv: Array<string>): Options {
     prompt: "",
     cwd,
     databasePath: join(cwd, ".txtbx", "state.sqlite"),
-    coordinatorModel: parseModel(process.env.TXTBX_MODEL ?? "openai/gpt-6.2-sol"),
+    orchestratorModel: parseModel(process.env.TXTBX_MODEL ?? "openai/gpt-6.2-sol"),
     workerModel: parseModel(
       process.env.TXTBX_WORKER_MODEL ?? process.env.TXTBX_MODEL ?? "openai/gpt-6.2-sol",
     ),
@@ -346,9 +344,9 @@ function parseOptions(argv: Array<string>): Options {
         explicitDatabasePath = true;
         break;
       case "--model":
-        options.coordinatorModel = parseModel(next());
+        options.orchestratorModel = parseModel(next());
         if (!explicitWorkerModel) {
-          options.workerModel = options.coordinatorModel;
+          options.workerModel = options.orchestratorModel;
         }
         break;
       case "--worker-model":
@@ -356,7 +354,7 @@ function parseOptions(argv: Array<string>): Options {
         explicitWorkerModel = true;
         break;
       case "--thinking":
-        options.coordinatorThinkingLevel = parseThinkingLevel(next());
+        options.orchestratorThinkingLevel = parseThinkingLevel(next());
         break;
       case "--worker-thinking":
         options.workerThinkingLevel = parseThinkingLevel(next());
@@ -465,9 +463,9 @@ Options:
   --port <n>               Daemon port (default: ${DEFAULT_DAEMON_PORT})
   --cwd <dir>              Worker root directory (default: current directory)
   --db <path>              SQLite state path (default: <cwd>/.txtbx/state.sqlite)
-  --model <provider/id>    Coordinator model (default: openai/gpt-6.2-sol)
-  --worker-model <id>      Worker model (default: coordinator model)
-  --thinking <level>       Coordinator thinking level
+  --model <provider/id>    Orchestrator model (default: openai/gpt-6.2-sol)
+  --worker-model <id>      Worker model (default: orchestrator model)
+  --thinking <level>       Orchestrator thinking level
   --worker-thinking <lvl>  Worker thinking level
   --auth-file <path>       Pi auth.json path (default: ~/.pi/agent/auth.json)
   --read-only              Workers may only use read, confined to the txtbx root

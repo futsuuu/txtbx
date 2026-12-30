@@ -55,19 +55,19 @@ import type {
 } from "@txtbx/protocol";
 import {
   AbortProjectionDoc,
-  AssignmentDoc,
   LedgerDoc,
   RunRequestsDoc,
   SurfaceArtifactsDoc,
+  WorkDoc,
 } from "./documents.ts";
 import {
   createCapabilityGuardExtension,
-  createCoordinatorExtension,
+  createOrchestratorExtension,
   createWorkerExtension,
   DELEGATE_WORKER_TOOL,
   PUBLISH_SURFACE_TOOL,
 } from "./extensions.ts";
-import { COORDINATOR_INSTRUCTIONS } from "./prompts.ts";
+import { ORCHESTRATOR_INSTRUCTIONS } from "./prompts.ts";
 import {
   appendTimeline,
   invocationResultItem,
@@ -82,12 +82,12 @@ export type TxtbxRuntimeOptions = {
   readonly storage: Storage;
   readonly models: Models;
   readonly cwd: string;
-  readonly coordinatorModel: ModelRef;
+  readonly orchestratorModel: ModelRef;
   readonly workerModel?: ModelRef;
-  readonly coordinatorThinkingLevel?: ThinkingLevel;
+  readonly orchestratorThinkingLevel?: ThinkingLevel;
   readonly workerThinkingLevel?: ThinkingLevel;
   readonly policy?: CapabilityPolicy;
-  readonly coordinatorMaxTurns?: number;
+  readonly orchestratorMaxTurns?: number;
   /** Default true. False skips startup configuration and resumption; "on_run" defers them until run. */
   readonly resume?: boolean | "on_run";
   readonly now?: () => Date;
@@ -126,8 +126,8 @@ export interface TxtbxRuntime {
   readonly root: Conversation;
   readonly timeline: TimelineLog<TimelineItem, { ledger: TxtbxLedger }>;
   workerTimeline(
-    assignmentId: string,
-  ): Promise<TimelineLog<WorkerTimelineItem, { assignmentId: string }> | undefined>;
+    workId: string,
+  ): Promise<TimelineLog<WorkerTimelineItem, { workId: string }> | undefined>;
   run(prompt: string, options?: { readonly requestId?: string }): Promise<TxtbxRunResult>;
   abort(): Promise<TxtbxAbortResult>;
   runState(): Promise<RunState>;
@@ -148,7 +148,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   const context = BACKGROUND_CONTEXT;
   const cwd = resolve(options.cwd);
   const policy = options.policy ?? DEFAULT_CAPABILITY_POLICY;
-  const workerModel = options.workerModel ?? options.coordinatorModel;
+  const workerModel = options.workerModel ?? options.orchestratorModel;
   const now = options.now ?? (() => new Date());
 
   const workerExtension = createWorkerExtension();
@@ -163,7 +163,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   });
 
   const rootState: { rootConversationId?: ConversationId } = {};
-  const coordinatorExtension = createCoordinatorExtension({
+  const orchestratorExtension = createOrchestratorExtension({
     rootConversationId: () => {
       if (rootState.rootConversationId === undefined) {
         throw new Error("txtbx root is not open yet");
@@ -181,7 +181,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   registry.install(CodingTools);
   registry.install(workerExtension);
   registry.install(guardExtension);
-  registry.install(coordinatorExtension);
+  registry.install(orchestratorExtension);
 
   const harness = await Harness.open(
     options.storage,
@@ -189,7 +189,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       models: options.models,
       registry,
       settings: {
-        extensions: [coordinatorExtension],
+        extensions: [orchestratorExtension],
         toolExecution: "parallel",
         afterFailedRun: "keep",
         // Timeline text follows published progress; cap how long Pi batches it.
@@ -201,19 +201,19 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     context,
   );
 
-  const coordinatorTools = (coordinatorExtension.tools ?? []).filter(
+  const orchestratorTools = (orchestratorExtension.tools ?? []).filter(
     (tool) => tool.name === DELEGATE_WORKER_TOOL || tool.name === PUBLISH_SURFACE_TOOL,
   );
   const rootAgent = {
-    model: options.coordinatorModel,
-    ...(options.coordinatorThinkingLevel === undefined
+    model: options.orchestratorModel,
+    ...(options.orchestratorThinkingLevel === undefined
       ? {}
-      : { thinkingLevel: options.coordinatorThinkingLevel }),
-    extensions: [coordinatorExtension],
-    tools: coordinatorTools,
-    instructions: COORDINATOR_INSTRUCTIONS,
+      : { thinkingLevel: options.orchestratorThinkingLevel }),
+    extensions: [orchestratorExtension],
+    tools: orchestratorTools,
+    instructions: ORCHESTRATOR_INSTRUCTIONS,
     cwd,
-    maxTurns: options.coordinatorMaxTurns ?? 32,
+    maxTurns: options.orchestratorMaxTurns ?? 32,
   };
 
   const readPartial = trackPartials(harness);
@@ -261,7 +261,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       }
       projection.taskId = failure.taskId;
       const ledger = await tx.doc(LedgerDoc, root.id);
-      for (const [id, record] of Object.entries(ledger.assignments)) {
+      for (const [id, record] of Object.entries(ledger.works)) {
         if (record.status !== "running") {
           continue;
         }
@@ -271,14 +271,14 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
           error: "aborted",
           updatedAt: now().toISOString(),
         };
-        ledger.assignments[id] = failed;
+        ledger.works[id] = failed;
         if (record.workerConversationId !== undefined) {
           // The provider writes this field from a real child conversation ID.
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion
           const childId = Number(record.workerConversationId) as ConversationId;
-          (await tx.doc(AssignmentDoc, childId)).status = "failed";
+          (await tx.doc(WorkDoc, childId)).status = "failed";
         }
-        await appendTimeline(tx, root.id, { type: "assignment", itemId: id, record: failed });
+        await appendTimeline(tx, root.id, { type: "work", itemId: id, record: failed });
       }
       await appendTimeline(tx, root.id, {
         type: "run.aborted",
@@ -368,8 +368,8 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     root,
     timeline,
 
-    workerTimeline(assignmentId) {
-      return openWorkerTimeline(harness, root, assignmentId, readPartial);
+    workerTimeline(workId) {
+      return openWorkerTimeline(harness, root, workId, readPartial);
     },
 
     async run(prompt, runOptions = {}) {
@@ -475,7 +475,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       return {
         rootConversationId: String(root.id),
         cwd,
-        coordinatorModel: rootAgent.model ?? options.coordinatorModel,
+        orchestratorModel: rootAgent.model ?? options.orchestratorModel,
         workerModel,
         ledger,
         surfaces,
@@ -690,11 +690,11 @@ function executeSurfaceCapability(
   switch (invocation.capability) {
     case "txtbx.ledger.read":
       return { status: "completed", invocationId: invocation.id, value: copyJson(ledger) };
-    case "txtbx.assignments.list":
+    case "txtbx.works.list":
       return {
         status: "completed",
         invocationId: invocation.id,
-        value: copyJson(Object.values(ledger.assignments)),
+        value: copyJson(Object.values(ledger.works)),
       };
     case "txtbx.surfaces.list":
       return {

@@ -202,7 +202,7 @@ test("disables both approval controls while a rejection is pending", async () =>
   const container = mount(() => (
     <RootItem
       item={{ type: "approval", itemId: pending.id, record: pending }}
-      openAssignment={() => {}}
+      openWork={() => {}}
       approvals={new Map()}
     />
   ));

@@ -7,7 +7,7 @@ import { Surface } from "./surface.tsx";
 
 export function RootItem(props: {
   item: TimelineItem;
-  openAssignment: (id: string) => void;
+  openWork: (workId: string) => void;
   approvals: ReadonlyMap<string, ApprovalRecord>;
 }) {
   // The timeline's keyed list mounts a new row when an upsert replaces the item.
@@ -20,13 +20,13 @@ export function RootItem(props: {
           {item.text}
         </div>
       );
-    case "coordinator.message":
+    case "orchestrator.message":
       return <MarkdownMessage text={item.text} />;
-    case "assignment":
+    case "work":
       return (
         <div>
-          <button type="button" onClick={() => props.openAssignment(item.record.assignment.id)}>
-            {item.record.assignment.objective}
+          <button type="button" onClick={() => props.openWork(item.record.work.id)}>
+            {item.record.work.objective}
           </button>{" "}
           <span>{item.record.status}</span>
           <Show when={item.record.report}>

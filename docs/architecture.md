@@ -3,14 +3,14 @@
 Seams are placed only where substitution is plausible; Pi Durable owns the
 runtime spine (conversations, tasks, documents, recovery).
 
-- **Worker.** `WorkerAssignment` / `WorkerReport` are the contract,
-  `WorkerPort<HostContext>` the provider interface. The current provider runs
-  a Pi Durable child conversation; ACP, another coding-agent process, or a
-  remote device agent would be another provider.
+- **Worker.** `WorkerPort<HostContext>` takes a `WorkerWork` describing one
+  delegation and returns a `WorkerReport`. The current provider runs a Pi
+  Durable child conversation; another provider could use ACP, another
+  coding-agent process, or a remote device agent.
 - **Surface.** A versioned `SurfaceArtifact` with an opaque payload and
   capability bindings. `@txtbx/surface-openui` translates OpenUI requests
   into `CapabilityInvocation`s; the core never parses OpenUI Lang.
-- **Capability.** Worker tools, coordinator tools, and surface calls are all
+- **Capability.** Worker tools, orchestrator tools, and surface calls are all
   decided by `decideCapability` in `@txtbx/core`. A surface binding names one
   capability and grants no ambient authority; mutations require approval by
   default.
@@ -28,7 +28,7 @@ runtime spine (conversations, tasks, documents, recovery).
   without binding the supplied text or admitting a new run. If the original
   text is still in the inbox or transcript, normal retry rules apply.
   `POST /abort` takes no body. It uses Pi Durable's conversation abort to
-  stop the coordinator and its owned workers, and withdraw queued prompts.
+  stop the orchestrator and its owned workers, and withdraw queued prompts.
   It returns `200` with `{"status":"aborted"}` after cancellation settles,
   or `{"status":"idle"}` if nothing was stopped. Cancelled `/run` requests
   return `unanswered` with reason `aborted`; they are not resumed by a new
@@ -42,34 +42,34 @@ runtime spine (conversations, tasks, documents, recovery).
 
 ## Timeline delivery
 
-The ledger holds current assignments and approvals. Immutable surfaces are
-stored by ID in a separate Pi Durable document, which `POST /invoke` uses to
-resolve bindings. `/snapshot` and `/run` return that index as top-level
-`surfaces`. SSE embeds artifacts in timeline items instead, including on initial
-load and backfill. `txtbx.ledger.read` no longer returns surfaces; use
-`txtbx.surfaces.list` to list them.
+The ledger holds work and approval records. `txtbx.works.list` lists the work
+records. Immutable surfaces are stored by ID in a separate Pi Durable document,
+which `POST /invoke` uses to resolve bindings. `/snapshot` and `/run` return that
+index as top-level `surfaces`. SSE embeds artifacts in timeline items instead,
+including on initial load and backfill. `txtbx.ledger.read` does not return
+surfaces; use `txtbx.surfaces.list` to list them.
 
-An append-only UI timeline projects root prompts and coordinator text from
-durable messages. Assignment and approval entries commit with ledger changes;
+An append-only UI timeline projects root prompts and orchestrator text from
+durable messages. Work and approval entries commit with ledger changes;
 surface entries commit with artifact publication.
 Invocation entries record outcomes without query payloads.
 Renderer reads can still run on historical surfaces. A `/invoke` caller can
 mark a read `passive: true` to omit its invocation row; this only applies to
 query bindings. An explicit query is logged even with `effect: "query"`.
-An aborted turn emits a durable `run.aborted` item. Still-running assignments
-are upserted as `failed` with `error: "aborted"`. Live coordinator and worker
-partials are removed via `text.clear`.
+An aborted turn emits a durable `run.aborted` item. Records for work still
+running are upserted as `failed` with `error: "aborted"`. Live orchestrator
+and worker partials are removed via `text.clear`.
 
 - `GET /events` starts with a `snapshot` carrying `{ ledger, timeline, cursor,
   reset, partial }`, then sends `timeline` events newer than the snapshot cursor.
   Each event is `{ cursor, item }`; upsert by `item.itemId`, keeping the version
   with the highest `seq`.
-- `GET /assignments/<id>/events` and `/assignments/<id>/timeline` use the same
-  delivery and paging rules, with a separate log ID for each assignment. The
-  worker snapshot contains `assignmentId` instead of `ledger`. It projects the
+- `GET /works/<id>/events` and `/works/<id>/timeline` use the same
+  delivery and paging rules, with a separate log ID per work record. The
+  worker snapshot contains `workId` instead of `ledger`. It projects the
   child transcript: prompt, assistant text and tool calls, and text from tool
   results linked by `callId`. Thinking, non-text content and running tool output
-  are not exposed. Unknown assignments return `404`.
+  are not exposed. Unknown work IDs return `404`.
 - Cursors are `{ logId, seq }` in JSON and `logId:seq` in SSE IDs and URLs.
   `Last-Event-ID` (or `?since=` when the header is absent) resumes after a valid
   cursor, including after restart. An invalid cursor gets a snapshot with
@@ -79,11 +79,11 @@ partials are removed via `text.clear`.
   the UI in an incompatibility state until replay succeeds. Both streams
   send an ID-less `ready` frame carrying the current cursor after initial
   replay and transient state; opening the socket is not enough.
-- Root SSE also sends `run.state` with `{ active, queued }`: whether a
-  coordinator run is active and the number of queued inputs. This state has
+- Root SSE also sends `run.state` with `{ active, queued }`: whether an
+  orchestrator run is active and the number of queued inputs. This state has
   no SSE ID; it is sent on every connection and when it changes. It is
   independent of display history and drives Abort visibility in both panels.
-  Worker drill-down uses assignment metadata from the ledger and live
+  Worker drill-down uses work metadata from the ledger and live
   upserts, not from the currently visible timeline window.
 - The snapshot's `timeline` and `GET /timeline?before=<cursor>` return
   `{ events, hasMore, nextBefore }`. Pages are oldest-first within each page,
@@ -96,7 +96,7 @@ partials are removed via `text.clear`.
   individual tokens. They follow the durable backlog and may be coalesced.
 - Clear local partials on reconnect. A fresh or reset snapshot includes the
   current `{ itemId, text }` or `null` (`GET /snapshot` also includes the
-  coordinator partial). After a restart, text persisted for Pi's recovery is
+  orchestrator partial). After a restart, text persisted for Pi's recovery is
   not live text; only new generation progress is shown. A valid resume skips
   the snapshot, replays durable entries, and sends any still-active text from
   offset zero. A completed message replaces its partial by `itemId` even if no
@@ -104,10 +104,10 @@ partials are removed via `text.clear`.
 
 ## Roles
 
-The coordinator has exactly two tools, `delegate_worker` and
+The orchestrator has exactly two tools, `delegate_worker` and
 `publish_surface`, enforced by tool selection and core policy. A worker is a
-child conversation with the coordinator extension removed; a fail-closed
-`beforeTool` guard checks each call against the durable assignment and
+child conversation with the orchestrator extension removed; a fail-closed
+`beforeTool` guard checks each call against the durable work and
 current host policy, and confines `read`/`write`/`edit` paths to the txtbx
 root (including through symlinks). A report that is not valid JSON in the
 required shape becomes `blocked`, not success.
@@ -123,7 +123,7 @@ approval disables actions until the ledger reports a decision. Equivalent
 invocations of the same surface binding share a pending approval; after it
 resolves, another invoke can create a new approval.
 
-The delegate tool is replay-safe (assignment ID from the tool task ID, child
+The delegate tool is replay-safe (work ID from the tool task ID, child
 found via Pi Durable ownership, deterministic submission request ID), but
 external side effects from worker tools are not exactly-once.
 

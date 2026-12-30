@@ -7,6 +7,7 @@ import {
   JsonObjectSchema,
   JsonValueSchema,
   parseWire,
+  PrincipalSchema,
   RunRequestSchema,
   safeParseWire,
   SurfaceArtifactsSchema,
@@ -16,16 +17,16 @@ import {
   TimelineSnapshotSchema,
   TOOL_CAPABILITIES,
   TxtbxLedgerSchema,
-  WorkerAssignmentSchema,
   WorkerTimelineItemSchema,
   WorkerTimelineSnapshotSchema,
+  WorkerWorkSchema,
 } from "../src/index.ts";
 
 const cursor = { logId: "a6a21666-3ef7-4920-b0a2-7f34da0209a7", seq: 7 };
 const at = "2027-01-01T00:00:00.000Z";
-const assignment = {
-  assignment: {
-    id: "a1",
+const workRecord = {
+  work: {
+    id: "work-1",
     objective: "Inspect the workspace",
     context: "",
     acceptanceCriteria: ["Report findings"],
@@ -55,7 +56,7 @@ const surface = {
   capabilities: [
     { name: "save", capability: "demo.save", effect: "mutation", approval: "required" },
   ],
-  createdBy: { kind: "coordinator", id: "1" },
+  createdBy: { kind: "orchestrator", id: "1" },
   createdAt: at,
   revision: 1,
 };
@@ -79,9 +80,9 @@ const approval = {
 
 const rootItems = [
   { itemId: "u1", type: "user.prompt", text: "Inspect the workspace" },
-  { itemId: "c1", type: "coordinator.message", text: "Done" },
+  { itemId: "c1", type: "orchestrator.message", text: "Done" },
   { itemId: "r1", type: "run.aborted" },
-  { itemId: "a1", type: "assignment", record: assignment },
+  { itemId: "work-1", type: "work", record: workRecord },
   { itemId: "s1", type: "surface", artifact: surface },
   { itemId: "p1", type: "approval", record: approval },
   {
@@ -131,27 +132,32 @@ function page(items: ReadonlyArray<unknown>) {
 
 describe("protocol constants", () => {
   it("starts with an empty versioned ledger", () => {
-    expect(EMPTY_LEDGER).toEqual({ version: 1, assignments: {}, approvals: {} });
+    expect(EMPTY_LEDGER).toEqual({ version: 1, works: {}, approvals: {} });
     expect(TOOL_CAPABILITIES).toEqual(["read", "write", "edit", "bash"]);
+  });
+});
+
+describe("principal wire schema", () => {
+  it("requires workers to identify their work", () => {
+    const worker = { kind: "worker", id: "worker-1" };
+    const principal = { ...worker, workId: "work-1" };
+    expect(parseWire(PrincipalSchema, principal)).toEqual(principal);
+    expect(safeParseWire(PrincipalSchema, worker).success).toBe(false);
   });
 });
 
 describe("ledger wire schemas", () => {
   it.each([0, 1.5, 201])("rejects maxTurns of %s", (maxTurns) => {
-    expect(
-      safeParseWire(WorkerAssignmentSchema, { ...assignment.assignment, maxTurns }).success,
-    ).toBe(false);
+    expect(safeParseWire(WorkerWorkSchema, { ...workRecord.work, maxTurns }).success).toBe(false);
   });
 
   it.each([1, 200])("accepts maxTurns of %s", (maxTurns) => {
-    expect(parseWire(WorkerAssignmentSchema, { ...assignment.assignment, maxTurns }).maxTurns).toBe(
-      maxTurns,
-    );
+    expect(parseWire(WorkerWorkSchema, { ...workRecord.work, maxTurns }).maxTurns).toBe(maxTurns);
   });
 
   it.each(["constructor", "prototype", "__proto__"])("rejects the ledger ID %s", (id) => {
     for (const [map, entry] of [
-      ["assignments", assignment],
+      ["works", workRecord],
       ["approvals", approval],
     ] as const) {
       expect(
@@ -194,7 +200,7 @@ describe("timeline wire schemas", () => {
     const snapshot = {
       ledger: {
         version: 1,
-        assignments: { a1: assignment },
+        works: { "work-1": workRecord },
         approvals: { p1: approval },
       },
       timeline: page(rootItems),
@@ -210,11 +216,7 @@ describe("timeline wire schemas", () => {
         principal: { kind: "surface", id: "missing-surface-id" },
       },
     };
-    for (const changes of [
-      { version: 2 },
-      { assignments: [] },
-      { approvals: { p1: badApproval } },
-    ]) {
+    for (const changes of [{ version: 2 }, { works: [] }, { approvals: { p1: badApproval } }]) {
       const ledger = { ...snapshot.ledger, ...changes };
       expect(safeParseWire(TimelineSnapshotSchema, { ...snapshot, ledger }).success).toBe(false);
     }
@@ -223,7 +225,7 @@ describe("timeline wire schemas", () => {
   it("parses a worker snapshot and keeps root and worker item variants distinct", () => {
     const snapshot = {
       timeline: page(workerItems),
-      assignmentId: "a1",
+      workId: "work-1",
       cursor: { ...cursor, seq: cursor.seq + workerItems.length - 1 },
       reset: true,
       partial: null,

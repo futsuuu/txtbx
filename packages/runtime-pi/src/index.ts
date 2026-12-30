@@ -1,17 +1,12 @@
 export { createScriptedDemoModels, DEMO_MODEL } from "./demo-models.ts";
-export {
-  AssignmentDoc,
-  LedgerDoc,
-  SurfaceArtifactsDoc,
-  type AssignmentDocument,
-} from "./documents.ts";
+export { LedgerDoc, SurfaceArtifactsDoc, WorkDoc, type WorkDocument } from "./documents.ts";
 export {
   createCapabilityGuardExtension,
-  createCoordinatorExtension,
+  createOrchestratorExtension,
   createWorkerExtension,
   DELEGATE_WORKER_TOOL,
   PUBLISH_SURFACE_TOOL,
-  type CoordinatorExtensionOptions,
+  type OrchestratorExtensionOptions,
 } from "./extensions.ts";
 export {
   createMemoryStorage,
@@ -24,7 +19,7 @@ export {
   type TxtbxRuntime,
   type TxtbxRuntimeOptions,
 } from "./harness.ts";
-export { COORDINATOR_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "./prompts.ts";
+export { ORCHESTRATOR_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "./prompts.ts";
 export type { TimelineLog } from "./timeline.ts";
 export {
   PiDurableWorkerProvider,

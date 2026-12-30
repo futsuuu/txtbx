@@ -1,11 +1,11 @@
 import { defineDoc } from "@earendil-works/pi-durable";
 import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type {
-  AssignmentStatus,
   SurfaceArtifacts,
   TxtbxLedger,
-  WorkerAssignment,
   WorkerReport,
+  WorkerWork,
+  WorkStatus,
 } from "@txtbx/protocol";
 
 export const LedgerDoc = defineDoc<TxtbxLedger>({
@@ -51,14 +51,14 @@ export const AbortProjectionDoc = defineDoc<{ taskId?: number }>({
   checkpointWhen: () => true,
 });
 
-export type AssignmentDocument = {
-  assignment?: WorkerAssignment;
-  status?: AssignmentStatus;
+export type WorkDocument = {
+  work?: WorkerWork;
+  status?: WorkStatus;
   report?: WorkerReport;
 };
 
-export const AssignmentDoc = defineDoc<AssignmentDocument>({
-  kind: "txtbx.assignment",
+export const WorkDoc = defineDoc<WorkDocument>({
+  kind: "txtbx.work",
   version: 1,
   scope: "conversation",
   history: "latest",

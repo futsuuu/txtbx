@@ -2,15 +2,15 @@ import type { Context } from "@earendil-works/chord/context";
 import { AssistantEntry, configure } from "@earendil-works/pi-durable";
 import type { ConversationId, Extension, ToolExecutionApi } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { formatWorkerAssignmentPrompt, isToolCapability, parseWorkerReport } from "@txtbx/core";
+import { formatWorkerWorkPrompt, isToolCapability, parseWorkerReport } from "@txtbx/core";
 import type {
-  AssignmentRecord,
   ThinkingLevel,
-  WorkerAssignment,
   WorkerPort,
   WorkerReport,
+  WorkerWork,
+  WorkRecord,
 } from "@txtbx/protocol";
-import { AssignmentDoc, LedgerDoc } from "./documents.ts";
+import { LedgerDoc, WorkDoc } from "./documents.ts";
 import { WORKER_INSTRUCTIONS } from "./prompts.ts";
 import { appendTimeline, initializeTimeline } from "./timeline.ts";
 
@@ -29,7 +29,7 @@ export type PiDurableWorkerProviderOptions = {
 
 /**
  * Pi Durable implementation of the worker seam. The child conversation is
- * owned by the coordinator's delegate tool task, so abort and restart follow
+ * owned by the orchestrator's delegate tool task, so abort and restart follow
  * Pi Durable ownership instead of txtbx inventing a second lifecycle.
  */
 export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
@@ -47,11 +47,11 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
     this.#options = options;
   }
 
-  async delegate(assignment: WorkerAssignment, host: PiWorkerHost): Promise<WorkerReport> {
+  async delegate(work: WorkerWork, host: PiWorkerHost): Promise<WorkerReport> {
     const { api, context, rootConversationId } = host;
     const now = this.#options.now ?? (() => new Date());
     const selectedTools = (CodingTools.tools ?? []).filter(
-      (tool) => isToolCapability(tool.name) && assignment.capabilities.includes(tool.name),
+      (tool) => isToolCapability(tool.name) && work.capabilities.includes(tool.name),
     );
 
     const childConversationId = await api.commit(async (tx) => {
@@ -64,45 +64,42 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
         ownership: { kind: "task", taskId: api.taskId },
       });
       await configure(tx, created.id, {
-        model: assignment.model,
+        model: work.model,
         ...(this.#options.thinkingLevel === undefined
           ? {}
           : { thinkingLevel: this.#options.thinkingLevel }),
         extensions: [this.#options.workerExtension, CodingTools, this.#options.guardExtension],
         tools: selectedTools,
         instructions: WORKER_INSTRUCTIONS,
-        cwd: assignment.cwd,
-        maxTurns: assignment.maxTurns,
+        cwd: work.cwd,
+        maxTurns: work.maxTurns,
       });
 
       await initializeTimeline(tx, created.id);
-      const assignmentDocument = await tx.doc(AssignmentDoc, created.id);
-      assignmentDocument.assignment = assignment;
-      assignmentDocument.status = "running";
+      const workDocument = await tx.doc(WorkDoc, created.id);
+      workDocument.work = work;
+      workDocument.status = "running";
 
       const ledger = (await tx.doc(LedgerDoc, rootConversationId)) as {
-        assignments: Record<string, AssignmentRecord>;
+        works: Record<string, WorkRecord>;
       };
-      const record: AssignmentRecord = {
-        assignment,
+      const record: WorkRecord = {
+        work,
         status: "running",
         parentConversationId: String(api.conversationId),
         workerConversationId: String(created.id),
         updatedAt: now().toISOString(),
       };
-      ledger.assignments = { ...ledger.assignments, [assignment.id]: record };
+      ledger.works = { ...ledger.works, [work.id]: record };
       await appendTimeline(tx, rootConversationId, {
-        type: "assignment",
-        itemId: assignment.id,
+        type: "work",
+        itemId: work.id,
         record,
       });
       return created.id;
     }, context);
 
-    await api.details(
-      { assignmentId: assignment.id, conversationId: childConversationId },
-      context,
-    );
+    await api.details({ workId: work.id, conversationId: childConversationId }, context);
 
     let report: WorkerReport;
     try {
@@ -113,8 +110,8 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
       const submission = await child.submit(
         {
           type: "input",
-          content: formatWorkerAssignmentPrompt(assignment),
-          requestId: `txtbx:${assignment.id}`,
+          content: formatWorkerWorkPrompt(work),
+          requestId: `txtbx:${work.id}`,
         },
         context,
       );
@@ -148,28 +145,28 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
 
     return api.commit(async (tx) => {
       const ledger = (await tx.doc(LedgerDoc, rootConversationId)) as {
-        assignments: Record<string, AssignmentRecord>;
+        works: Record<string, WorkRecord>;
       };
-      const previous = ledger.assignments[assignment.id];
+      const previous = ledger.works[work.id];
       if (previous?.report !== undefined) {
         return previous.report;
       }
-      const record: AssignmentRecord = {
-        assignment: previous?.assignment ?? assignment,
+      const record: WorkRecord = {
+        work: previous?.work ?? work,
         status: report.status,
         parentConversationId: previous?.parentConversationId ?? String(api.conversationId),
         workerConversationId: String(childConversationId),
         report,
         updatedAt: now().toISOString(),
       };
-      const assignmentDocument = await tx.doc(AssignmentDoc, childConversationId);
-      assignmentDocument.assignment = record.assignment;
-      assignmentDocument.status = report.status;
-      assignmentDocument.report = report;
-      ledger.assignments = { ...ledger.assignments, [assignment.id]: record };
+      const workDocument = await tx.doc(WorkDoc, childConversationId);
+      workDocument.work = record.work;
+      workDocument.status = report.status;
+      workDocument.report = report;
+      ledger.works = { ...ledger.works, [work.id]: record };
       await appendTimeline(tx, rootConversationId, {
-        type: "assignment",
-        itemId: assignment.id,
+        type: "work",
+        itemId: work.id,
         record,
       });
       return report;

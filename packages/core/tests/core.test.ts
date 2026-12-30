@@ -1,32 +1,32 @@
 import { describe, expect, it } from "vite-plus/test";
-import { decideCapability, normalizeWorkerAssignment, parseWorkerReport } from "../src/index.ts";
+import { decideCapability, normalizeWorkerWork, parseWorkerReport } from "../src/index.ts";
 
-describe("worker assignments", () => {
-  it("normalizes a bounded assignment", () => {
-    const assignment = normalizeWorkerAssignment(
+describe("delegated work", () => {
+  it("normalizes the worker's objective, criteria, and capabilities", () => {
+    const work = normalizeWorkerWork(
       {
         objective: "  Inspect the package  ",
         acceptanceCriteria: [" Report evidence "],
         capabilities: ["read", "read"],
       },
       {
-        id: "assignment-1",
+        id: "work-1",
         cwd: "/tmp/project",
         model: { provider: "openai", modelId: "gpt-6.2-sol" },
         now: new Date("2026-12-26T00:00:00.000Z"),
       },
     );
-    expect(assignment.objective).toBe("Inspect the package");
-    expect(assignment.capabilities).toEqual(["read"]);
-    expect(assignment.acceptanceCriteria).toEqual(["Report evidence"]);
+    expect(work.objective).toBe("Inspect the package");
+    expect(work.capabilities).toEqual(["read"]);
+    expect(work.acceptanceCriteria).toEqual(["Report evidence"]);
   });
 
   it("rejects capabilities outside host policy", () => {
     expect(() =>
-      normalizeWorkerAssignment(
+      normalizeWorkerWork(
         { objective: "Edit", capabilities: ["write"] },
         {
-          id: "assignment-2",
+          id: "work-2",
           cwd: "/tmp/project",
           model: { provider: "faux", modelId: "demo" },
           policy: {
@@ -66,10 +66,10 @@ describe("worker reports", () => {
 });
 
 describe("capability policy", () => {
-  it("does not let the coordinator execute tools directly", () => {
+  it("does not let the orchestrator execute tools directly", () => {
     const decision = decideCapability({
       id: "invocation-1",
-      principal: { kind: "coordinator", id: "root" },
+      principal: { kind: "orchestrator", id: "root" },
       capability: "bash",
       arguments: {},
       requestedAt: "2026-12-26T00:00:00.000Z",

@@ -1,33 +1,29 @@
-import type { AssignmentRecord, WorkerTimelineItem } from "@txtbx/protocol";
+import type { WorkerTimelineItem, WorkRecord } from "@txtbx/protocol";
 import { For, Show } from "solid-js";
 import { FeedControls, PartialMessage } from "./feed-controls.tsx";
 import { MarkdownMessage } from "./markdown-message.tsx";
 import { useTimeline, workerSchemas } from "./timeline-stream.ts";
 
-export function WorkerPanel(props: {
-  id: string;
-  assignment?: AssignmentRecord;
-  close: () => void;
-}) {
+export function WorkerPanel(props: { workId: string; workRecord?: WorkRecord; close: () => void }) {
   return (
     <section aria-label="Worker timeline">
       <button type="button" onClick={props.close}>
-        Back to coordinator
+        Back to orchestrator
       </button>
       <h2>Worker</h2>
-      <p class="plain">{props.assignment?.assignment.objective}</p>
+      <p class="plain">{props.workRecord?.work.objective}</p>
       <Show
-        when={props.assignment?.workerConversationId}
+        when={props.workRecord?.workerConversationId}
         fallback={<p>Worker timeline not available yet.</p>}
       >
-        <WorkerFeed id={props.id} />
+        <WorkerFeed workId={props.workId} />
       </Show>
     </section>
   );
 }
 
-function WorkerFeed(props: { id: string }) {
-  const feed = useTimeline(`/assignments/${encodeURIComponent(props.id)}`, workerSchemas);
+function WorkerFeed(props: { workId: string }) {
+  const feed = useTimeline(`/works/${encodeURIComponent(props.workId)}`, workerSchemas);
   return (
     <>
       <FeedControls feed={feed} />
@@ -44,8 +40,8 @@ function WorkerFeed(props: { id: string }) {
 function workerItem(item: WorkerTimelineItem) {
   switch (item.type) {
     case "worker.prompt":
-      // The worker prompt is the internal assignment envelope; the panel already shows its objective.
-      return <span>Assignment started</span>;
+      // The worker prompt is the internal work envelope; the panel already shows its objective.
+      return <span>Work started</span>;
     case "worker.message":
       return (
         <>

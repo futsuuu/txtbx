@@ -1,12 +1,12 @@
 import type {
   ApprovalRecord,
-  AssignmentRecord,
   PartialText,
   RunState,
   TextClear,
   TextDelta,
   TimelineCursor,
   TxtbxLedger,
+  WorkRecord,
 } from "@txtbx/protocol";
 
 type ItemId = { readonly itemId: string };
@@ -33,7 +33,7 @@ export type TimelineState<Item> = {
   readonly generation: number;
   readonly runState: RunState | null;
   readonly approvals: ReadonlyMap<string, ApprovalRecord>;
-  readonly assignments: ReadonlyMap<string, AssignmentRecord>;
+  readonly works: ReadonlyMap<string, WorkRecord>;
 };
 
 export type Update<Item> =
@@ -42,7 +42,7 @@ export type Update<Item> =
       type: "timeline";
       event: Event<Item>;
       approval?: ApprovalRecord;
-      assignment?: AssignmentRecord;
+      workRecord?: WorkRecord;
     }
   | { type: "text.delta"; delta: TextDelta }
   | { type: "text.clear"; clear: TextClear }
@@ -59,7 +59,7 @@ export function emptyTimeline<Item>(): TimelineState<Item> {
     generation: 0,
     runState: null,
     approvals: new Map(),
-    assignments: new Map(),
+    works: new Map(),
   };
 }
 
@@ -79,11 +79,11 @@ export function updateTimeline<Item extends ItemId>(
         generation: state.generation + 1,
         runState: null,
         approvals: new Map(Object.entries(update.snapshot.ledger?.approvals ?? {})),
-        assignments: new Map(Object.entries(update.snapshot.ledger?.assignments ?? {})),
+        works: new Map(Object.entries(update.snapshot.ledger?.works ?? {})),
       };
     }
     case "timeline": {
-      const { event, approval, assignment } = update;
+      const { event, approval, workRecord } = update;
       if (event.cursor.logId !== state.cursor?.logId || event.cursor.seq <= state.cursor.seq) {
         return state;
       }
@@ -95,10 +95,10 @@ export function updateTimeline<Item extends ItemId>(
           approval === undefined
             ? state.approvals
             : new Map(state.approvals).set(approval.id, approval),
-        assignments:
-          assignment === undefined
-            ? state.assignments
-            : new Map(state.assignments).set(assignment.assignment.id, assignment),
+        works:
+          workRecord === undefined
+            ? state.works
+            : new Map(state.works).set(workRecord.work.id, workRecord),
         partial: state.partial?.itemId === event.item.itemId ? null : state.partial,
       };
     }

@@ -9,21 +9,21 @@ import {
   decideCapability,
   isJsonValue,
   isToolCapability,
+  normalizeWorkerWork,
   toJsonValue,
-  normalizeWorkerAssignment,
   TxtbxValidationError,
 } from "@txtbx/core";
 import { TOOL_CAPABILITIES } from "@txtbx/protocol";
 import type { CapabilityPolicy, ModelRef, SurfaceArtifact, WorkerReport } from "@txtbx/protocol";
 import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
-import { AssignmentDoc, SurfaceArtifactsDoc } from "./documents.ts";
+import { SurfaceArtifactsDoc, WorkDoc } from "./documents.ts";
 import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
 
 export const DELEGATE_WORKER_TOOL = "delegate_worker";
 export const PUBLISH_SURFACE_TOOL = "publish_surface";
 
-export type CoordinatorExtensionOptions = {
+export type OrchestratorExtensionOptions = {
   readonly rootConversationId: () => ConversationId;
   readonly cwd: string;
   readonly workerModel: ModelRef;
@@ -32,13 +32,13 @@ export type CoordinatorExtensionOptions = {
   readonly now?: () => Date;
 };
 
-export function createCoordinatorExtension(options: CoordinatorExtensionOptions): Extension {
+export function createOrchestratorExtension(options: OrchestratorExtensionOptions): Extension {
   const now = options.now ?? (() => new Date());
 
   const delegateWorker = defineTool({
     name: DELEGATE_WORKER_TOOL,
     description:
-      "Delegate one bounded, self-contained assignment to an isolated worker and wait for its structured report. The coordinator has no direct file or shell tools.",
+      "Delegate one bounded, self-contained piece of work to an isolated worker and wait for its structured report. The orchestrator has no direct file or shell tools.",
     parameters: obj({
       objective: str({ description: "The concrete outcome the worker must produce." }),
       context: opt(
@@ -61,8 +61,8 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
     replay: "safe",
     executionMode: "parallel",
     execute: async (args, api, context) => {
-      assertCoordinatorCapability(options.policy, "txtbx.worker.delegate");
-      const assignment = normalizeWorkerAssignment(
+      assertOrchestratorCapability(options.policy, "txtbx.worker.delegate");
+      const work = normalizeWorkerWork(
         {
           objective: args.objective,
           ...(args.context === undefined ? {} : { context: args.context }),
@@ -73,14 +73,14 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
           ...(args.maxTurns === undefined ? {} : { maxTurns: args.maxTurns }),
         },
         {
-          id: `assignment-${api.taskId}`,
+          id: `work-${api.taskId}`,
           cwd: resolveWorkerCwd(options.cwd, args.cwd),
           model: options.workerModel,
           policy: options.policy,
           now: now(),
         },
       );
-      const report = await options.workerProvider.delegate(assignment, {
+      const report = await options.workerProvider.delegate(work, {
         api,
         context,
         rootConversationId: options.rootConversationId(),
@@ -88,7 +88,7 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
       return {
         output: [{ type: "text", text: JSON.stringify(report, null, 2) }],
         structuredOutput: toJsonValue(report),
-        details: { assignmentId: assignment.id, status: report.status },
+        details: { workId: work.id, status: report.status },
       };
     },
   });
@@ -117,7 +117,7 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
     structuredOutputSchema: unsafe<SurfaceArtifact>(),
     replay: "safe",
     execute: async (args, api, context) => {
-      assertCoordinatorCapability(options.policy, "txtbx.surface.publish");
+      assertOrchestratorCapability(options.policy, "txtbx.surface.publish");
       const rootConversationId = options.rootConversationId();
       const artifact = await api.commit(async (tx) => {
         const surfaces = await tx.doc(SurfaceArtifactsDoc, rootConversationId);
@@ -142,7 +142,7 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
           },
           {
             id,
-            principal: { kind: "coordinator", id: String(rootConversationId) },
+            principal: { kind: "orchestrator", id: String(rootConversationId) },
             now: now(),
           },
         );
@@ -172,13 +172,13 @@ export function createCoordinatorExtension(options: CoordinatorExtensionOptions)
   });
 
   return defineExtension({
-    name: "txtbx-coordinator",
+    name: "txtbx-orchestrator",
     tools: [delegateWorker, publishSurface],
     sections: [
       section(
-        "txtbx-coordinator",
+        "txtbx-orchestrator",
         () =>
-          "The coordinator routes work to workers and publishes surface artifacts. It does not execute file or shell operations itself.",
+          "The orchestrator routes work to workers and publishes surface artifacts. It does not execute file or shell operations itself.",
       ),
     ],
   });
@@ -191,7 +191,7 @@ export function createWorkerExtension(): Extension {
       section(
         "txtbx-worker",
         () =>
-          "This conversation is one isolated txtbx worker assignment. Finish with the JSON report requested in the assignment.",
+          "This is an isolated txtbx worker conversation for one piece of delegated work. Finish with the JSON report requested in the work description.",
       ),
     ],
   });
@@ -214,20 +214,19 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
           if (!isToolCapability(call.name)) {
             return { block: `workers may not call ${call.name}` };
           }
-          const assignmentDocument = await api.snapshot(AssignmentDoc, api.conversationId, context);
-          const assignment = assignmentDocument?.assignment;
-          if (assignment === undefined) {
-            return { block: "worker has no durable assignment" };
+          const work = (await api.snapshot(WorkDoc, api.conversationId, context))?.work;
+          if (work === undefined) {
+            return { block: "worker has no durable work" };
           }
           const decision = decideCapability(
             {
               id: call.id,
-              principal: { kind: "worker", id: assignment.id, assignmentId: assignment.id },
+              principal: { kind: "worker", id: work.id, workId: work.id },
               capability: call.name,
               arguments: {},
               requestedAt: new Date().toISOString(),
             },
-            { policy: options.policy, workerCapabilities: assignment.capabilities },
+            { policy: options.policy, workerCapabilities: work.capabilities },
           );
           if (decision.kind !== "allow") {
             return { block: decision.reason };
@@ -237,7 +236,7 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
             if (typeof path !== "string" || path.length === 0) {
               return { block: `${call.name} requires a path inside the txtbx root` };
             }
-            if (!(await isPathInsideRoot(rootCwd, assignment.cwd, path))) {
+            if (!(await isPathInsideRoot(rootCwd, work.cwd, path))) {
               return { block: `${call.name} path escapes the txtbx root: ${path}` };
             }
           }
@@ -248,11 +247,11 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
   });
 }
 
-function assertCoordinatorCapability(policy: CapabilityPolicy, capability: string): void {
+function assertOrchestratorCapability(policy: CapabilityPolicy, capability: string): void {
   const decision = decideCapability(
     {
       id: capability,
-      principal: { kind: "coordinator", id: "txtbx-coordinator" },
+      principal: { kind: "orchestrator", id: "txtbx-orchestrator" },
       capability,
       arguments: {},
       requestedAt: new Date().toISOString(),
@@ -266,10 +265,10 @@ function assertCoordinatorCapability(policy: CapabilityPolicy, capability: strin
 
 async function isPathInsideRoot(
   rootCwd: string,
-  assignmentCwd: string,
+  workCwd: string,
   requestedPath: string,
 ): Promise<boolean> {
-  const target = resolve(assignmentCwd, requestedPath);
+  const target = resolve(workCwd, requestedPath);
   if (!isInside(rootCwd, target)) {
     return false;
   }

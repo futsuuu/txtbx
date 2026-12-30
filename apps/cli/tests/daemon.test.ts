@@ -116,11 +116,7 @@ describe("txtbx daemon", () => {
       /unknown approval/,
     );
     for (const path of ["events", "timeline"]) {
-      await expectHttpError(
-        fetch(`${daemon.url}/assignments/constructor/${path}`),
-        404,
-        /unknown assignment/,
-      );
+      await expectHttpError(fetch(`${daemon.url}/works/constructor/${path}`), 404, /unknown work/);
     }
     expect(await runtime.inspect()).toEqual(before);
   });
@@ -132,7 +128,7 @@ describe("txtbx daemon", () => {
       onTestFinished,
       {
         ...DEFAULT_CAPABILITY_POLICY,
-        surfaceMutationCapabilities: ["txtbx.assignments.list"],
+        surfaceMutationCapabilities: ["txtbx.works.list"],
       },
       undefined,
       longResponseModels([fauxAssistantMessage("One"), fauxAssistantMessage("Two")]),
@@ -144,7 +140,7 @@ describe("txtbx daemon", () => {
       capabilities: [
         {
           name: "change",
-          capability: "txtbx.assignments.list",
+          capability: "txtbx.works.list",
           effect: "mutation",
           approval: "required",
         },
@@ -290,7 +286,7 @@ describe("txtbx daemon", () => {
     );
     expect((await runtime.timeline.page())?.events.map(({ item }) => item.type)).toEqual([
       "user.prompt",
-      "coordinator.message",
+      "orchestrator.message",
     ]);
   });
 
@@ -411,7 +407,7 @@ describe("txtbx daemon", () => {
     expect(runtime.harness.wake().active).toBe(false);
   });
 
-  it("aborts coordinator text, withdraws queued runs, and accepts a fresh run after reopening", async ({
+  it("aborts orchestrator text, withdraws queued runs, and accepts a fresh run after reopening", async ({
     onTestFinished,
   }) => {
     const directory = await mkdtemp(join(tmpdir(), "txtbx-abort-"));
@@ -529,15 +525,10 @@ describe("txtbx daemon", () => {
     const run = post(daemon.url, "/run", { prompt: "Delegate and wait" });
     expect((await root()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
     expect((await root()).data).toMatchObject(
-      eventWithItem({ type: "assignment", record: { status: "running" } }),
+      eventWithItem({ type: "work", record: { status: "running" } }),
     );
-    const [id] = Object.keys((await runtime.inspect()).ledger.assignments);
-    const worker = await openEvents(
-      daemon.url,
-      onTestFinished,
-      undefined,
-      `/assignments/${id}/events`,
-    );
+    const [id] = Object.keys((await runtime.inspect()).ledger.works);
+    const worker = await openEvents(daemon.url, onTestFinished, undefined, `/works/${id}/events`);
     const snapshot = await worker();
     assert(
       typeof snapshot.data === "object" && snapshot.data !== null && "partial" in snapshot.data,
@@ -556,11 +547,11 @@ describe("txtbx daemon", () => {
     expect(await (await run).json()).toMatchObject({
       status: "unanswered",
       reason: "aborted",
-      ledger: { assignments: { [id]: { status: "failed", error: "aborted" } } },
+      ledger: { works: { [id]: { status: "failed", error: "aborted" } } },
     });
     expect((await nextDurableEvent(root)).data).toMatchObject(
       eventWithItem({
-        type: "assignment",
+        type: "work",
         itemId: id,
         record: { status: "failed", error: "aborted" },
       }),
@@ -610,7 +601,7 @@ describe("txtbx daemon", () => {
     const [surface] = Object.values(result.surfaces);
     const query = await post(daemon.url, "/invoke", {
       surfaceId: surface.id,
-      tool: "list_assignments",
+      tool: "list_works",
     });
     expect(query.status).toBe(200);
     expect(parseWire(CapabilityResultSchema, await query.json())).toMatchObject({
@@ -643,7 +634,7 @@ describe("txtbx daemon", () => {
       status: "approved",
       result: { status: "not_implemented" },
     });
-    expect(Object.keys((await runtime.inspect()).ledger.assignments)).toHaveLength(1);
+    expect(Object.keys((await runtime.inspect()).ledger.works)).toHaveLength(1);
   });
 
   const duplicateBindings = {
@@ -651,10 +642,10 @@ describe("txtbx daemon", () => {
     version: "1",
     payload: null,
     capabilities: [
-      { name: "change", capability: "txtbx.assignments.list", effect: "query", approval: "never" },
+      { name: "change", capability: "txtbx.works.list", effect: "query", approval: "never" },
       {
         name: "change ",
-        capability: "txtbx.assignments.list",
+        capability: "txtbx.works.list",
         effect: "mutation",
         approval: "required",
       },
@@ -674,7 +665,7 @@ describe("txtbx daemon", () => {
   }) => {
     const { daemon, runtime } = await openDaemon(onTestFinished, {
       ...DEFAULT_CAPABILITY_POLICY,
-      surfaceMutationCapabilities: ["txtbx.assignments.list"],
+      surfaceMutationCapabilities: ["txtbx.works.list"],
     });
     const surface = createSurfaceArtifact(
       { ...duplicateBindings, capabilities: [] },
@@ -726,10 +717,10 @@ describe("txtbx daemon", () => {
       version: "1",
       payload: null,
       capabilities: [
-        { name: "list", capability: "txtbx.assignments.list", effect: "query", approval: "never" },
+        { name: "list", capability: "txtbx.works.list", effect: "query", approval: "never" },
         {
           name: "change",
-          capability: "txtbx.assignments.list",
+          capability: "txtbx.works.list",
           effect: "mutation",
           approval: "required",
         },
@@ -747,7 +738,7 @@ describe("txtbx daemon", () => {
     expect(await (await read("list", false)).json()).toMatchObject({ status: "completed" });
     expect((await runtime.timeline.page())?.events.at(-1)?.item).toMatchObject({
       type: "invocation.result",
-      capability: "txtbx.assignments.list",
+      capability: "txtbx.works.list",
     });
   });
 
@@ -772,7 +763,7 @@ describe("txtbx daemon", () => {
 
     const ledger = await invoke("ledger");
     assert(ledger.status === "completed");
-    expect(ledger.value).toEqual({ version: 1, assignments: {}, approvals: {} });
+    expect(ledger.value).toEqual({ version: 1, works: {}, approvals: {} });
     expect(await invoke("surfaces")).toMatchObject({ status: "completed", value: [surface] });
   });
 
@@ -887,7 +878,7 @@ describe("txtbx daemon", () => {
   }) => {
     const { daemon, runtime } = await openDaemon(onTestFinished, {
       ...DEFAULT_CAPABILITY_POLICY,
-      surfaceMutationCapabilities: ["txtbx.assignments.list"],
+      surfaceMutationCapabilities: ["txtbx.works.list"],
     });
     const surface = await runtime.publishSurface({
       format: "other",
@@ -896,7 +887,7 @@ describe("txtbx daemon", () => {
       capabilities: [
         {
           name: "list",
-          capability: "txtbx.assignments.list",
+          capability: "txtbx.works.list",
           effect: "mutation",
           approval: "required",
         },
@@ -931,22 +922,22 @@ describe("txtbx daemon", () => {
     });
     const started = await nextEvent();
     expect(started.data).toMatchObject(
-      eventWithItem({ type: "assignment", record: { status: "running" } }),
+      eventWithItem({ type: "work", record: { status: "running" } }),
     );
     const finished = await nextEvent();
-    const [assignment] = Object.values((await runtime.inspect()).ledger.assignments);
-    expect(started.data).toMatchObject(eventWithItem({ itemId: assignment.assignment.id }));
+    const [workRecord] = Object.values((await runtime.inspect()).ledger.works);
+    expect(started.data).toMatchObject(eventWithItem({ itemId: workRecord.work.id }));
     expect(finished.data).toMatchObject(
       eventWithItem({
-        type: "assignment",
-        itemId: assignment.assignment.id,
+        type: "work",
+        itemId: workRecord.work.id,
         record: { status: "completed" },
       }),
     );
     expect((await nextEvent()).data).toMatchObject(eventWithItem({ type: "surface" }));
     expect((await nextDurableEvent(nextEvent)).data).toMatchObject(
       eventWithItem({
-        type: "coordinator.message",
+        type: "orchestrator.message",
         text: expect.stringContaining("Demo complete"),
       }),
     );
@@ -1037,13 +1028,13 @@ describe("txtbx daemon", () => {
     expect((await root()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
     const started = await root();
     expect(started.data).toMatchObject(
-      eventWithItem({ type: "assignment", record: { status: "running" } }),
+      eventWithItem({ type: "work", record: { status: "running" } }),
     );
-    const [assignmentId] = Object.keys((await runtime.inspect()).ledger.assignments);
-    const path = `/assignments/${assignmentId}`;
+    const [workId] = Object.keys((await runtime.inspect()).ledger.works);
+    const path = `/works/${workId}`;
     const worker = await openEvents(daemon.url, onTestFinished, undefined, `${path}/events`);
     const workerSnapshot = await worker();
-    expect(workerSnapshot.data).toMatchObject({ assignmentId, partial: null });
+    expect(workerSnapshot.data).toMatchObject({ workId, partial: null });
 
     let lastWorkerEvent = workerSnapshot;
     let frame = await worker();
@@ -1064,7 +1055,7 @@ describe("txtbx daemon", () => {
 
     const finished = await root();
     expect(finished.data).toMatchObject(
-      eventWithItem({ type: "assignment", record: { status: "completed" } }),
+      eventWithItem({ type: "work", record: { status: "completed" } }),
     );
     const surface = await root();
     expect(surface.data).toMatchObject(eventWithItem({ type: "surface" }));
@@ -1087,7 +1078,7 @@ describe("txtbx daemon", () => {
     const answer = await nextDurableEvent(resumed);
     expect(answer.data).toMatchObject(
       eventWithItem({
-        type: "coordinator.message",
+        type: "orchestrator.message",
         itemId: firstDelta.itemId,
         text: expect.stringContaining("Demo complete"),
       }),
@@ -1412,13 +1403,13 @@ describe("txtbx daemon", () => {
     await daemon.close();
   }, 2000);
 
-  it("closes worker SSE sockets without waiting for an in-flight assignment lookup", async ({
+  it("closes worker SSE sockets without waiting for an in-flight work lookup", async ({
     onTestFinished,
   }) => {
     const { daemon, runtime } = await openDaemon(onTestFinished);
     await runtime.run("Create a worker");
-    const [assignmentId] = Object.keys((await runtime.inspect()).ledger.assignments);
-    const log = await runtime.workerTimeline(assignmentId);
+    const [workId] = Object.keys((await runtime.inspect()).ledger.works);
+    const log = await runtime.workerTimeline(workId);
     assert(log !== undefined);
     const subscribe = vi.spyOn(log, "subscribe");
     const started = latch();
@@ -1428,7 +1419,7 @@ describe("txtbx daemon", () => {
       await release.promise;
       return log;
     });
-    const request = fetch(`${daemon.url}/assignments/${assignmentId}/events`, {
+    const request = fetch(`${daemon.url}/works/${workId}/events`, {
       signal: AbortSignal.timeout(2000),
     }).catch((error: unknown) => error);
     try {
@@ -1466,7 +1457,7 @@ describe("txtbx daemon", () => {
     expect(JSON.parse(inspection.stdout)).toEqual(await runtime.inspect());
     const [surface] = Object.values((await runtime.inspect()).surfaces);
     const invoke = await cli(
-      ["invoke", "--surface", surface.id, "--tool", "list_assignments"],
+      ["invoke", "--surface", surface.id, "--tool", "list_works"],
       daemon.url,
     );
     expect(JSON.parse(invoke.stdout)).toMatchObject({ status: "completed" });
@@ -1486,20 +1477,13 @@ describe("txtbx daemon", () => {
       });
 
     const run = await cli("run", "Inspect this workspace");
-    expect(run.stdout).toContain("assignments=1 surfaces=1");
+    expect(run.stdout).toContain("works=1 surfaces=1");
     const inspection = await cli("inspect", "--json");
     const parsed = parseWire(TxtbxInspectionSchema, JSON.parse(inspection.stdout));
     const [surface] = Object.values(parsed.surfaces);
     expect(surface?.format).toBe("openui");
     expect(run.stdout).toContain(surface.id);
-    const result = await cli(
-      "invoke",
-      "--surface",
-      surface.id,
-      "--tool",
-      "list_assignments",
-      "--json",
-    );
+    const result = await cli("invoke", "--surface", surface.id, "--tool", "list_works", "--json");
     expect(JSON.parse(result.stdout)).toMatchObject({ status: "completed" });
   });
 });
@@ -1515,7 +1499,7 @@ async function openDaemon(
     storage,
     models,
     cwd: process.cwd(),
-    coordinatorModel: DEMO_MODEL,
+    orchestratorModel: DEMO_MODEL,
     policy,
     resume: "on_run",
   });

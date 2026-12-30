@@ -1,6 +1,6 @@
 # txtbx
 
-Headless agent harness prototype built on Pi Durable. The coordinator routes
+Headless agent harness prototype built on Pi Durable. The orchestrator routes
 work but cannot execute file or shell tools itself; workers run in isolated
 child conversations with an explicit capability subset and return a structured
 report. Surfaces are durable artifacts — OpenUI is one surface format, not
@@ -40,6 +40,7 @@ repository root and stores development state in `.txtbx/dev.sqlite`.
 Vite starts and stops the daemon with the dev server. Port 7337 must be free.
 
 State otherwise defaults to `<cwd>/.txtbx/state.sqlite` (`--db` to change).
+Switching to this version requires a fresh database; there is no migration.
 `--model` / `--worker-model` accept `provider/modelId`. `inspect` does not
 resume pending work. `--read-only` grants workers only `read`, confined to
 the txtbx root; it is not a sandbox.
@@ -83,7 +84,7 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
 ## Packages
 
 - `@txtbx/protocol` — contracts and ports. No Pi or OpenUI types.
-- `@txtbx/core` — assignment/report validation, capability policy.
+- `@txtbx/core` — validation for delegated work and worker reports, capability policy.
 - `@txtbx/runtime-pi` — Pi Durable adapter and surface gateway.
 - `@txtbx/surface-openui` — OpenUI envelope and Query/Mutation translation.
 - `@txtbx/cli` — composition root.

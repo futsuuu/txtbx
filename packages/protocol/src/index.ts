@@ -87,15 +87,16 @@ export type ToolCapability = z.infer<typeof ToolCapabilitySchema>;
 
 export const PrincipalSchema = readonlyOutput(
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("coordinator"), id: z.string() }),
-    z.object({ kind: z.literal("worker"), id: z.string(), assignmentId: z.string() }),
+    z.object({ kind: z.literal("orchestrator"), id: z.string() }),
+    z.object({ kind: z.literal("worker"), id: z.string(), workId: z.string() }),
     z.object({ kind: z.literal("surface"), id: z.string(), surfaceId: z.string() }),
     z.object({ kind: z.literal("system"), id: z.string() }),
   ]),
 );
 export type Principal = z.infer<typeof PrincipalSchema>;
 
-export const WorkerAssignmentSchema = readonlyObject({
+// WorkerWork specifies one delegation's execution; WorkRecord adds lifecycle state and a report.
+export const WorkerWorkSchema = readonlyObject({
   id: z.string(),
   objective: z.string(),
   context: z.string(),
@@ -106,7 +107,7 @@ export const WorkerAssignmentSchema = readonlyObject({
   model: ModelRefSchema,
   createdAt: z.string(),
 });
-export type WorkerAssignment = z.infer<typeof WorkerAssignmentSchema>;
+export type WorkerWork = z.infer<typeof WorkerWorkSchema>;
 
 export const WorkerReportStatusSchema = z.enum(["completed", "blocked", "failed"]);
 export type WorkerReportStatus = z.infer<typeof WorkerReportStatusSchema>;
@@ -135,25 +136,19 @@ export const WorkerReportSchema = readonlyObject({
 });
 export type WorkerReport = z.infer<typeof WorkerReportSchema>;
 
-export const AssignmentStatusSchema = z.enum([
-  "queued",
-  "running",
-  "completed",
-  "blocked",
-  "failed",
-]);
-export type AssignmentStatus = z.infer<typeof AssignmentStatusSchema>;
+export const WorkStatusSchema = z.enum(["queued", "running", "completed", "blocked", "failed"]);
+export type WorkStatus = z.infer<typeof WorkStatusSchema>;
 
-export const AssignmentRecordSchema = readonlyObject({
-  assignment: WorkerAssignmentSchema,
-  status: AssignmentStatusSchema,
+export const WorkRecordSchema = readonlyObject({
+  work: WorkerWorkSchema,
+  status: WorkStatusSchema,
   parentConversationId: z.string(),
   workerConversationId: z.string().optional(),
   report: WorkerReportSchema.optional(),
   error: z.string().optional(),
   updatedAt: z.string(),
 });
-export type AssignmentRecord = z.infer<typeof AssignmentRecordSchema>;
+export type WorkRecord = z.infer<typeof WorkRecordSchema>;
 
 export const SurfaceEffectSchema = z.enum(["query", "mutation"]);
 export type SurfaceEffect = z.infer<typeof SurfaceEffectSchema>;
@@ -245,14 +240,14 @@ function recordsById<Entry extends z.ZodType>(entry: Entry) {
 
 export const TxtbxLedgerSchema = readonlyObject({
   version: z.literal(1),
-  assignments: recordsById(AssignmentRecordSchema),
+  works: recordsById(WorkRecordSchema),
   approvals: recordsById(ApprovalRecordSchema),
 });
 export type TxtbxLedger = z.infer<typeof TxtbxLedgerSchema>;
 
 export const EMPTY_LEDGER: TxtbxLedger = {
   version: 1,
-  assignments: {},
+  works: {},
   approvals: {},
 };
 
@@ -269,11 +264,11 @@ export const TimelineItemSchema = readonlyOutput(
   z.discriminatedUnion("type", [
     z.object({
       ...itemId,
-      type: z.enum(["user.prompt", "coordinator.message"]),
+      type: z.enum(["user.prompt", "orchestrator.message"]),
       text: z.string(),
     }),
     z.object({ ...itemId, type: z.literal("run.aborted") }),
-    z.object({ ...itemId, type: z.literal("assignment"), record: AssignmentRecordSchema }),
+    z.object({ ...itemId, type: z.literal("work"), record: WorkRecordSchema }),
     z.object({ ...itemId, type: z.literal("surface"), artifact: SurfaceArtifactSchema }),
     z.object({ ...itemId, type: z.literal("approval"), record: ApprovalRecordSchema }),
     z.object({
@@ -353,7 +348,7 @@ export type TextDelta = z.infer<typeof TextDeltaSchema>;
 export const TextClearSchema = readonlyObject(itemId);
 export type TextClear = z.infer<typeof TextClearSchema>;
 
-/** Current coordinator work, sent on every root SSE connection and on change (no event ID). */
+/** Orchestrator run state, sent on every root SSE connection and on change (no event ID). */
 export const RunStateSchema = readonlyObject({ active: z.boolean(), queued: nonnegativeInteger });
 export type RunState = z.infer<typeof RunStateSchema>;
 
@@ -373,7 +368,7 @@ export type TimelineSnapshot = z.infer<typeof TimelineSnapshotSchema>;
 export const WorkerTimelineSnapshotSchema = readonlyObject({
   ...streamSnapshotEntries,
   timeline: WorkerTimelinePageSchema,
-  assignmentId: z.string(),
+  workId: z.string(),
 });
 export type WorkerTimelineSnapshot = z.infer<typeof WorkerTimelineSnapshotSchema>;
 
@@ -413,7 +408,7 @@ export type TxtbxAbortResult = z.infer<typeof TxtbxAbortResultSchema>;
 export const TxtbxInspectionSchema = readonlyObject({
   rootConversationId: z.string(),
   cwd: z.string(),
-  coordinatorModel: ModelRefSchema,
+  orchestratorModel: ModelRefSchema,
   workerModel: ModelRefSchema,
   ledger: TxtbxLedgerSchema,
   surfaces: SurfaceArtifactsSchema,
@@ -436,7 +431,7 @@ export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
 // Internal contracts. These are not serialized by the daemon.
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
-export type WorkerAssignmentInput = {
+export type WorkerWorkInput = {
   readonly objective: string;
   readonly context?: string;
   readonly acceptanceCriteria?: Array<string>;
@@ -468,7 +463,7 @@ export type CapabilityPolicy = {
 
 /**
  * Worker execution is a seam, not a synonym for a Pi child conversation.
- * A provider may run the assignment in-process, in another process, through
+ * A provider may run the work in-process, in another process, through
  * ACP, or on another device. The host context is deliberately provider-owned:
  * Pi needs its tool invocation API to own the child conversation, while a
  * remote provider would need a transport handle instead.
@@ -476,7 +471,7 @@ export type CapabilityPolicy = {
 export interface WorkerPort<HostContext = unknown> {
   readonly name: string;
   readonly capabilities: Array<string>;
-  delegate(assignment: WorkerAssignment, host: HostContext): Promise<WorkerReport>;
+  delegate(work: WorkerWork, host: HostContext): Promise<WorkerReport>;
 }
 
 /**
@@ -494,11 +489,11 @@ export interface CapabilityPort {
 }
 
 export type TxtbxEvent =
-  | { readonly type: "assignment.started"; readonly assignmentId: string }
+  | { readonly type: "work.started"; readonly workId: string }
   | {
-      readonly type: "assignment.finished";
-      readonly assignmentId: string;
-      readonly status: AssignmentStatus;
+      readonly type: "work.finished";
+      readonly workId: string;
+      readonly status: WorkStatus;
     }
   | { readonly type: "surface.published"; readonly surfaceId: string; readonly format: string }
   | {

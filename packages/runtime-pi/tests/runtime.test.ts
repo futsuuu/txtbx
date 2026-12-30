@@ -28,19 +28,20 @@ describe("txtbx Pi Durable runtime", () => {
         storage: await openNodeSqliteStorage(databasePath),
         models: createScriptedDemoModels(),
         cwd: directory,
-        coordinatorModel: DEMO_MODEL,
+        orchestratorModel: DEMO_MODEL,
         workerModel: DEMO_MODEL,
       });
       const result = await runtime.run("Inspect this workspace", { requestId: "demo-run" });
       expect(result.status).toBe("done");
       expect(result.answer).toContain("Demo complete");
 
-      const assignments = Object.values(result.ledger.assignments);
-      expect(assignments).toHaveLength(1);
-      expect(assignments[0]?.status).toBe("completed");
-      expect(assignments[0]?.assignment.capabilities).toEqual(["read", "bash"]);
-      const assignmentId = assignments[0].assignment.id;
-      const workerHistory = await (await runtime.workerTimeline(assignmentId))?.page();
+      const workRecords = Object.values(result.ledger.works);
+      expect(workRecords).toHaveLength(1);
+      const [workRecord] = workRecords;
+      expect(workRecord.status).toBe("completed");
+      expect(workRecord.work.capabilities).toEqual(["read", "bash"]);
+      const workId = workRecord.work.id;
+      const workerHistory = await (await runtime.workerTimeline(workId))?.page();
       expect(workerHistory?.events.map(({ item }) => item.type)).toEqual([
         "worker.prompt",
         "worker.message",
@@ -54,12 +55,12 @@ describe("txtbx Pi Durable runtime", () => {
       const [surface] = surfaces;
       expect(surface).toMatchObject({
         format: "openui",
-        createdBy: { kind: "coordinator", id: String(runtime.root.id) },
+        createdBy: { kind: "orchestrator", id: String(runtime.root.id) },
       });
       const query = await runtime.invokeSurfaceCapability({
         id: "query-1",
         principal: { kind: "surface", id: `openui:${surface.id}`, surfaceId: surface.id },
-        capability: "txtbx.assignments.list",
+        capability: "txtbx.works.list",
         arguments: {},
         surfaceId: surface.id,
         requestedAt: new Date().toISOString(),
@@ -81,13 +82,13 @@ describe("txtbx Pi Durable runtime", () => {
         storage: await openNodeSqliteStorage(databasePath),
         models: createScriptedDemoModels(),
         cwd: directory,
-        coordinatorModel: DEMO_MODEL,
+        orchestratorModel: DEMO_MODEL,
         workerModel: DEMO_MODEL,
       });
       try {
         const inspection = await reopened.inspect();
         expect(inspection.ledger).not.toHaveProperty("surfaces");
-        expect(Object.keys(inspection.ledger.assignments)).toHaveLength(1);
+        expect(Object.keys(inspection.ledger.works)).toHaveLength(1);
         expect(Object.values(inspection.ledger.approvals)[0]?.status).toBe("pending");
         expect(inspection.surfaces).toEqual({ [surface.id]: surface });
         expect(
@@ -102,12 +103,10 @@ describe("txtbx Pi Durable runtime", () => {
           itemId: surface.id,
           artifact: surface,
         });
-        expect(await (await reopened.workerTimeline(assignmentId))?.page()).toEqual(workerHistory);
-        await expect(
-          reopened.invokeSurfaceTool(surface.id, "list_assignments"),
-        ).resolves.toMatchObject({
+        expect(await (await reopened.workerTimeline(workId))?.page()).toEqual(workerHistory);
+        await expect(reopened.invokeSurfaceTool(surface.id, "list_works")).resolves.toMatchObject({
           status: "completed",
-          value: assignments,
+          value: workRecords,
         });
       } finally {
         await reopened.close();
@@ -125,7 +124,7 @@ describe("txtbx Pi Durable runtime", () => {
       storage,
       models: createScriptedDemoModels(),
       cwd: process.cwd(),
-      coordinatorModel: DEMO_MODEL,
+      orchestratorModel: DEMO_MODEL,
       resume: false,
     });
     const writeStarted = latch();
@@ -196,7 +195,7 @@ describe("txtbx Pi Durable runtime", () => {
     const runtimeOptions = {
       models,
       cwd: directory,
-      coordinatorModel: DEMO_MODEL,
+      orchestratorModel: DEMO_MODEL,
       resume: "on_run" as const,
     };
     const storage = await openNodeSqliteStorage(databasePath);
@@ -280,20 +279,20 @@ describe("txtbx Pi Durable runtime", () => {
         storage: await openNodeSqliteStorage(join(directory, "state.sqlite")),
         models,
         cwd: directory,
-        coordinatorModel: DEMO_MODEL,
+        orchestratorModel: DEMO_MODEL,
       });
 
     const original = await open();
     const run = original.run("Delegate").catch((error: unknown) => error);
     try {
       await expect
-        .poll(async () => Object.values((await original.inspect()).ledger.assignments))
+        .poll(async () => Object.values((await original.inspect()).ledger.works))
         .toMatchObject([{ status: "running" }]);
       // Simulate a stop after Pi's durable completion, before runtime.abort()
       // would have updated the ledger and timeline.
       await original.root.abort(BACKGROUND_CONTEXT);
       expect(await run).toMatchObject({ status: "unanswered", reason: "aborted" });
-      expect(Object.values((await original.inspect()).ledger.assignments)).toMatchObject([
+      expect(Object.values((await original.inspect()).ledger.works)).toMatchObject([
         { status: "running" },
       ]);
     } finally {
@@ -305,13 +304,13 @@ describe("txtbx Pi Durable runtime", () => {
     onTestFinished(() => reopened.close());
     const inspection = await reopened.inspect();
     expect(inspection).toMatchObject({ liveTasks: 0, queuedSubmissions: 0 });
-    expect(Object.values(inspection.ledger.assignments)).toMatchObject([
+    expect(Object.values(inspection.ledger.works)).toMatchObject([
       { status: "failed", error: "aborted" },
     ]);
     expect((await reopened.timeline.page())?.events.map(({ item }) => item.type)).toEqual([
       "user.prompt",
-      "assignment",
-      "assignment",
+      "work",
+      "work",
       "run.aborted",
     ]);
   });
@@ -332,7 +331,7 @@ describe("txtbx Pi Durable runtime", () => {
         storage: await openNodeSqliteStorage(databasePath),
         models,
         cwd: directory,
-        coordinatorModel: DEMO_MODEL,
+        orchestratorModel: DEMO_MODEL,
         resume: "on_run",
       });
     };
@@ -410,7 +409,7 @@ describe("txtbx Pi Durable runtime", () => {
       storage: createMemoryStorage(),
       models: createScriptedDemoModels(),
       cwd: directory,
-      coordinatorModel: DEMO_MODEL,
+      orchestratorModel: DEMO_MODEL,
     });
     onTestFinished(() => runtime.close());
     for (let i = 0; i < 55; i += 1) {
@@ -429,10 +428,10 @@ describe("txtbx Pi Durable runtime", () => {
     const recent = await runtime.timeline.page();
     expect(recent?.events.map(({ item }) => item.type)).toEqual([
       "user.prompt",
-      "assignment",
-      "assignment",
+      "work",
+      "work",
       "surface",
-      "coordinator.message",
+      "orchestrator.message",
     ]);
     expect(recent?.nextBefore).toEqual(recent?.events[0]?.cursor);
     const older = await runtime.timeline.page(recent?.nextBefore ?? undefined);
@@ -495,7 +494,7 @@ describe("txtbx Pi Durable runtime", () => {
         storage: await openNodeSqliteStorage(join(directory, "state.sqlite")),
         models,
         cwd: root,
-        coordinatorModel: DEMO_MODEL,
+        orchestratorModel: DEMO_MODEL,
         workerModel: DEMO_MODEL,
         policy: {
           ...DEFAULT_CAPABILITY_POLICY,
@@ -506,8 +505,8 @@ describe("txtbx Pi Durable runtime", () => {
       const result = await runtime.run("Read the secret", { requestId: "confine-run" });
       expect(result.status).toBe("done");
       expect(JSON.stringify(result)).not.toContain("top-secret-value");
-      const assignments = Object.values(result.ledger.assignments);
-      expect(assignments[0]?.report?.status).toBe("blocked");
+      const [workRecord] = Object.values(result.ledger.works);
+      expect(workRecord?.report?.status).toBe("blocked");
       await runtime.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -521,10 +520,10 @@ describe("txtbx Pi Durable runtime", () => {
         storage: await openNodeSqliteStorage(join(directory, "state.sqlite")),
         models: createScriptedDemoModels(),
         cwd: directory,
-        coordinatorModel: DEMO_MODEL,
+        orchestratorModel: DEMO_MODEL,
         policy: {
           ...DEFAULT_CAPABILITY_POLICY,
-          surfaceMutationCapabilities: allowMutation ? ["txtbx.assignments.list"] : [],
+          surfaceMutationCapabilities: allowMutation ? ["txtbx.works.list"] : [],
         },
         resume: "on_run",
       });
@@ -539,13 +538,13 @@ describe("txtbx Pi Durable runtime", () => {
           capabilities: [
             {
               name: "query",
-              capability: "txtbx.assignments.list",
+              capability: "txtbx.works.list",
               effect: "query",
               approval: "never",
             },
             {
               name: "gated",
-              capability: "txtbx.assignments.list",
+              capability: "txtbx.works.list",
               effect: "mutation",
               approval: "required",
             },
@@ -605,7 +604,7 @@ describe("txtbx Pi Durable runtime", () => {
         storage: await openNodeSqliteStorage(join(directory, "state.sqlite")),
         models: createScriptedDemoModels(),
         cwd: directory,
-        coordinatorModel: DEMO_MODEL,
+        orchestratorModel: DEMO_MODEL,
         workerModel: DEMO_MODEL,
         resume: false,
       });
@@ -615,14 +614,14 @@ describe("txtbx Pi Durable runtime", () => {
         payload: { program: "root = Stack([])" },
         capabilities: [
           {
-            name: "list_assignments",
-            capability: "txtbx.assignments.list",
+            name: "list_works",
+            capability: "txtbx.works.list",
             effect: "query",
             approval: "never",
           },
           {
-            name: "list_assignments_gated",
-            capability: "txtbx.assignments.list",
+            name: "list_works_gated",
+            capability: "txtbx.works.list",
             effect: "mutation",
             approval: "required",
           },
@@ -632,15 +631,15 @@ describe("txtbx Pi Durable runtime", () => {
         runtime.invokeSurfaceCapability({
           id: `invoke-${bindingName}`,
           principal: { kind: "surface", id: `openui:${surface.id}`, surfaceId: surface.id },
-          capability: "txtbx.assignments.list",
+          capability: "txtbx.works.list",
           arguments: {},
           surfaceId: surface.id,
           surfaceBindingName: bindingName,
           requestedAt: new Date().toISOString(),
         });
-      expect((await invoke("list_assignments")).status).toBe("completed");
+      expect((await invoke("list_works")).status).toBe("completed");
       // Same capability, gated binding: must not fall back to the query binding.
-      expect((await invoke("list_assignments_gated")).status).toBe("denied");
+      expect((await invoke("list_works_gated")).status).toBe("denied");
       await runtime.close();
     } finally {
       await rm(directory, { recursive: true, force: true });

@@ -42,7 +42,7 @@ type Mutation =
   | { event: ApprovalAction; encodedApprovalId: string };
 type EventLog =
   | TimelineLog<TimelineItem, { ledger: TxtbxLedger }>
-  | TimelineLog<WorkerTimelineItem, { assignmentId: string }>;
+  | TimelineLog<WorkerTimelineItem, { workId: string }>;
 
 type EventData = {
   snapshot: TimelineSnapshot | WorkerTimelineSnapshot;
@@ -123,18 +123,18 @@ export async function startDaemon(
       } else if (request.method === "GET" && path === "/snapshot") {
         body = await runtime.inspect();
       } else if (timelineRoute !== undefined) {
-        const { encodedAssignmentId } = timelineRoute;
+        const { encodedWorkId } = timelineRoute;
         const params = new URLSearchParams(query);
         if (timelineRoute.kind === "events") {
           const since = request.headers["last-event-id"] ?? params.get("since");
           await openEventStream(
             response,
-            encodedAssignmentId,
+            encodedWorkId,
             since === null ? undefined : decodeCursor(since),
           );
           return;
         }
-        const log = await resolveTimeline(encodedAssignmentId);
+        const log = await resolveTimeline(encodedWorkId);
         const before = params.get("before");
         const cursor = before === null ? undefined : decodeCursor(before);
         body = cursor === null ? undefined : await log.page(cursor);
@@ -185,21 +185,21 @@ export async function startDaemon(
     }
   }
 
-  async function resolveTimeline(encodedAssignmentId: string | undefined): Promise<EventLog> {
-    if (encodedAssignmentId === undefined) {
+  async function resolveTimeline(encodedWorkId: string | undefined): Promise<EventLog> {
+    if (encodedWorkId === undefined) {
       return runtime.timeline;
     }
-    const assignmentId = decodeId(encodedAssignmentId, "assignment");
-    const log = await runtime.workerTimeline(assignmentId);
+    const workId = decodeId(encodedWorkId, "work");
+    const log = await runtime.workerTimeline(workId);
     if (log === undefined) {
-      throw new HttpError(404, `unknown assignment: ${assignmentId}`);
+      throw new HttpError(404, `unknown work: ${workId}`);
     }
     return log;
   }
 
   async function openEventStream(
     response: ServerResponse,
-    encodedAssignmentId: string | undefined,
+    encodedWorkId: string | undefined,
     resume: TimelineCursor | null | undefined,
   ): Promise<void> {
     if (closing !== undefined || response.destroyed) {
@@ -221,7 +221,7 @@ export async function startDaemon(
     streams.add(response);
     response.once("close", cleanup);
     try {
-      log = await resolveTimeline(encodedAssignmentId);
+      log = await resolveTimeline(encodedWorkId);
       if (!response.destroyed) {
         await initialize();
       }
@@ -301,7 +301,7 @@ export async function startDaemon(
           // A short batch is not a fence: commits can land during reads or writes.
           // Sample live text only after an empty read with no intervening notification.
           if (events.length === 0 && !pending && !response.destroyed) {
-            if (encodedAssignmentId === undefined) {
+            if (encodedWorkId === undefined) {
               await sendRunState();
             }
             if (!pending) {
@@ -367,14 +367,13 @@ export async function startDaemon(
 
 function matchTimeline(
   path: string,
-): { kind: "timeline" | "events"; encodedAssignmentId?: string } | undefined {
+): { kind: "timeline" | "events"; encodedWorkId?: string } | undefined {
   if (path === "/events" || path === "/timeline") {
     return { kind: path === "/events" ? "events" : "timeline" };
   }
-  const [, encodedAssignmentId, kind] =
-    /^\/assignments\/([^/]+)\/(events|timeline)$/.exec(path) ?? [];
-  if (encodedAssignmentId !== undefined && (kind === "events" || kind === "timeline")) {
-    return { kind, encodedAssignmentId };
+  const [, encodedWorkId, kind] = /^\/works\/([^/]+)\/(events|timeline)$/.exec(path) ?? [];
+  if (encodedWorkId !== undefined && (kind === "events" || kind === "timeline")) {
+    return { kind, encodedWorkId };
   }
   return undefined;
 }
@@ -479,7 +478,7 @@ async function readJsonObject(request: IncomingMessage): Promise<JsonObject> {
   return parsed.data;
 }
 
-function decodeId(encoded: string, kind: "approval" | "assignment"): string {
+function decodeId(encoded: string, kind: "approval" | "work"): string {
   try {
     return decodeURIComponent(encoded);
   } catch (error) {
