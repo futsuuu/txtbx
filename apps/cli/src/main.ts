@@ -4,7 +4,13 @@ import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { DEFAULT_CAPABILITY_POLICY, isJsonValue } from "@txtbx/core";
-import type { CapabilityPolicy, JsonObject, ModelRef, ThinkingLevel } from "@txtbx/protocol";
+import type {
+  CapabilityPolicy,
+  JsonObject,
+  ModelRef,
+  TaskRecord,
+  ThinkingLevel,
+} from "@txtbx/protocol";
 import {
   createScriptedDemoModels,
   DEMO_MODEL,
@@ -22,7 +28,7 @@ import { createDaemonClient } from "./daemon-client.ts";
 import type { TxtbxClient } from "./daemon-client.ts";
 
 type Options = {
-  command: "run" | "abort" | "inspect" | "invoke" | "daemon" | "help";
+  command: "run" | "abort" | "inspect" | "invoke" | "tasks" | "daemon" | "help";
   host: string;
   port: number;
   daemonUrl?: string;
@@ -174,6 +180,16 @@ async function runClientCommand(
     return 0;
   }
 
+  if (options.command === "tasks") {
+    const tasks = await client.listTasks();
+    if (options.json) {
+      printJson(tasks);
+    } else {
+      process.stdout.write(tasks.length === 0 ? "No tasks.\n" : formatTasks(tasks));
+    }
+    return 0;
+  }
+
   if (options.command === "inspect") {
     const inspection = await client.inspect();
     if (options.json) {
@@ -185,14 +201,16 @@ async function runClientCommand(
           `cwd: ${inspection.cwd}`,
           `orchestrator: ${formatModel(inspection.orchestratorModel)}`,
           `worker (invocation default): ${formatModel(inspection.workerModel)}`,
+          `tasks: ${Object.keys(inspection.ledger.tasks).length}`,
           `works: ${Object.keys(inspection.ledger.works).length}`,
           `surfaces: ${Object.keys(inspection.surfaces).length}`,
           `pending approvals: ${Object.values(inspection.ledger.approvals).filter((approval) => approval.status === "pending").length}`,
-          `live tasks: ${inspection.liveTasks}`,
+          `live Pi tasks: ${inspection.liveTasks}`,
           `queued submissions: ${inspection.queuedSubmissions}`,
           "",
         ].join("\n"),
       );
+      process.stdout.write(formatTasks(Object.values(inspection.ledger.tasks)));
     }
     return 0;
   }
@@ -211,6 +229,7 @@ function localClient(runtime: TxtbxRuntime): TxtbxClient {
     run: (prompt, options) => runtime.run(prompt, options),
     abort: () => runtime.abort(),
     inspect: () => runtime.inspect(),
+    listTasks: () => runtime.listTasks(),
     async invoke(surfaceId, toolName, args) {
       const inspection = await runtime.inspect();
       const artifact = Object.hasOwn(inspection.surfaces, surfaceId)
@@ -279,6 +298,7 @@ function parseOptions(argv: Array<string>): Options {
     first === "abort" ||
     first === "inspect" ||
     first === "invoke" ||
+    first === "tasks" ||
     first === "daemon"
   ) {
     command = first;
@@ -439,6 +459,10 @@ function parseJsonObject(value: string): JsonObject {
   return parsed;
 }
 
+function formatTasks(tasks: ReadonlyArray<TaskRecord>): string {
+  return tasks.map(({ id, title, status }) => `- ${id}: ${title} (${status})\n`).join("");
+}
+
 function formatModel(model: ModelRef): string {
   return `${model.provider}/${model.modelId}`;
 }
@@ -454,11 +478,12 @@ Usage:
   txtbx run [options] <prompt>
   txtbx abort --daemon-url <url> [--json]
   txtbx inspect [options]
+  txtbx tasks [options]
   txtbx invoke --surface <id> --tool <name> [--args '<json>'] [options]
   txtbx daemon [--host <addr>] [--port <n>] [options]
 
 Options:
-  --daemon-url <url>       Use a daemon for run/abort/inspect/invoke (or TXTBX_DAEMON_URL)
+  --daemon-url <url>       Use a daemon for run/abort/inspect/tasks/invoke (or TXTBX_DAEMON_URL)
   --host <addr>            Daemon bind address (default: ${DEFAULT_DAEMON_HOST})
   --port <n>               Daemon port (default: ${DEFAULT_DAEMON_PORT})
   --cwd <dir>              Worker root directory (default: current directory)

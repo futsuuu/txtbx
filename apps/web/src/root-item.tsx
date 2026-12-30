@@ -22,6 +22,14 @@ export function RootItem(props: {
       );
     case "orchestrator.message":
       return <MarkdownMessage text={item.text} />;
+    case "task":
+      return (
+        <div class="plain">
+          <strong>Task: </strong>
+          {item.record.title} — {item.record.status.replace("_", " ")}
+          <Show when={item.record.result}>{(result) => <div>{result()}</div>}</Show>
+        </div>
+      );
     case "work":
       return (
         <div>

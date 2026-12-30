@@ -2,6 +2,7 @@ import type {
   ApprovalRecord,
   PartialText,
   RunState,
+  TaskRecord,
   TextClear,
   TextDelta,
   TimelineCursor,
@@ -33,6 +34,7 @@ export type TimelineState<Item> = {
   readonly generation: number;
   readonly runState: RunState | null;
   readonly approvals: ReadonlyMap<string, ApprovalRecord>;
+  readonly tasks: ReadonlyMap<string, TaskRecord>;
   readonly works: ReadonlyMap<string, WorkRecord>;
 };
 
@@ -42,6 +44,7 @@ export type Update<Item> =
       type: "timeline";
       event: Event<Item>;
       approval?: ApprovalRecord;
+      taskRecord?: TaskRecord;
       workRecord?: WorkRecord;
     }
   | { type: "text.delta"; delta: TextDelta }
@@ -59,6 +62,7 @@ export function emptyTimeline<Item>(): TimelineState<Item> {
     generation: 0,
     runState: null,
     approvals: new Map(),
+    tasks: new Map(),
     works: new Map(),
   };
 }
@@ -79,11 +83,12 @@ export function updateTimeline<Item extends ItemId>(
         generation: state.generation + 1,
         runState: null,
         approvals: new Map(Object.entries(update.snapshot.ledger?.approvals ?? {})),
+        tasks: new Map(Object.entries(update.snapshot.ledger?.tasks ?? {})),
         works: new Map(Object.entries(update.snapshot.ledger?.works ?? {})),
       };
     }
     case "timeline": {
-      const { event, approval, workRecord } = update;
+      const { event, approval, taskRecord, workRecord } = update;
       if (event.cursor.logId !== state.cursor?.logId || event.cursor.seq <= state.cursor.seq) {
         return state;
       }
@@ -95,6 +100,10 @@ export function updateTimeline<Item extends ItemId>(
           approval === undefined
             ? state.approvals
             : new Map(state.approvals).set(approval.id, approval),
+        tasks:
+          taskRecord === undefined
+            ? state.tasks
+            : new Map(state.tasks).set(taskRecord.id, taskRecord),
         works:
           workRecord === undefined
             ? state.works

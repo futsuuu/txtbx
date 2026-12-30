@@ -22,7 +22,12 @@ import type {
 export const DEFAULT_CAPABILITY_POLICY: CapabilityPolicy = {
   allowedWorkerCapabilities: [...TOOL_CAPABILITIES],
   defaultWorkerCapabilities: ["read", "bash"],
-  surfaceQueryCapabilities: ["txtbx.ledger.read", "txtbx.works.list", "txtbx.surfaces.list"],
+  surfaceQueryCapabilities: [
+    "txtbx.ledger.read",
+    "txtbx.tasks.list",
+    "txtbx.works.list",
+    "txtbx.surfaces.list",
+  ],
   surfaceMutationCapabilities: ["txtbx.worker.delegate"],
   requireApprovalForSurfaceMutations: true,
 };
@@ -86,6 +91,7 @@ export function normalizeWorkerWork(
 
   return {
     id: options.id,
+    ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
     objective,
     context: input.context?.trim() ?? "",
     acceptanceCriteria,
@@ -250,8 +256,8 @@ export type CapabilityDecisionContext = {
 };
 
 /**
- * The orchestrator is a router, not an executor. Workers receive only the
- * capabilities named in their work. Surfaces never receive ambient
+ * The orchestrator does not execute file or shell tools. Workers receive
+ * only the capabilities named in their work. Surfaces never receive ambient
  * authority: a binding names one capability, and mutations pass policy here
  * before any adapter executes them.
  */
@@ -298,8 +304,15 @@ export function decideCapability(
   }
 
   if (invocation.principal.kind === "orchestrator") {
-    return capability === "txtbx.worker.delegate" || capability === "txtbx.surface.publish"
-      ? { kind: "allow", reason: "orchestrator may delegate work and publish surfaces" }
+    return [
+      "txtbx.task.create",
+      "txtbx.task.update",
+      "txtbx.tasks.list",
+      "txtbx.works.list",
+      "txtbx.worker.delegate",
+      "txtbx.surface.publish",
+    ].includes(capability)
+      ? { kind: "allow", reason: "orchestrator capability is allowlisted" }
       : { kind: "deny", reason: "orchestrator capability is not allowlisted" };
   }
 

@@ -3,6 +3,7 @@ import type {
   InvokeRequest,
   JsonObject,
   RunRequest,
+  TaskRecord,
   TxtbxAbortResult,
   TxtbxInspection,
   TxtbxRunResult,
@@ -12,6 +13,7 @@ export interface TxtbxClient {
   run(prompt: string, options?: { requestId?: string }): Promise<TxtbxRunResult>;
   abort(): Promise<TxtbxAbortResult>;
   inspect(): Promise<TxtbxInspection>;
+  listTasks(): Promise<Array<TaskRecord>>;
   invoke(surfaceId: string, tool: string, args: JsonObject): Promise<CapabilityResult>;
 }
 
@@ -28,6 +30,7 @@ export function createDaemonClient(value: string): TxtbxClient {
       request("run", { prompt, requestId: options?.requestId } satisfies RunRequest),
     abort: () => request("abort", {}),
     inspect: () => request("snapshot"),
+    listTasks: () => request("tasks"),
     invoke: (surfaceId, tool, args) =>
       request("invoke", { surfaceId, tool, args } satisfies InvokeRequest),
   };

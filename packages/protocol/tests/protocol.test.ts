@@ -11,6 +11,7 @@ import {
   RunRequestSchema,
   safeParseWire,
   SurfaceArtifactsSchema,
+  TaskRecordSchema,
   TextClearSchema,
   TextDeltaSchema,
   TimelineItemSchema,
@@ -24,9 +25,19 @@ import {
 
 const cursor = { logId: "a6a21666-3ef7-4920-b0a2-7f34da0209a7", seq: 7 };
 const at = "2027-01-01T00:00:00.000Z";
+const task = {
+  id: "task-1",
+  title: "Learn about the workspace",
+  description: "Identify the project",
+  status: "done",
+  createdAt: at,
+  updatedAt: at,
+  result: "Identified the project",
+};
 const workRecord = {
   work: {
     id: "work-1",
+    taskId: task.id,
     objective: "Inspect the workspace",
     context: "",
     acceptanceCriteria: ["Report findings"],
@@ -82,6 +93,7 @@ const rootItems = [
   { itemId: "u1", type: "user.prompt", text: "Inspect the workspace" },
   { itemId: "c1", type: "orchestrator.message", text: "Done" },
   { itemId: "r1", type: "run.aborted" },
+  { itemId: task.id, type: "task", record: task },
   { itemId: "work-1", type: "work", record: workRecord },
   { itemId: "s1", type: "surface", artifact: surface },
   { itemId: "p1", type: "approval", record: approval },
@@ -132,7 +144,7 @@ function page(items: ReadonlyArray<unknown>) {
 
 describe("protocol constants", () => {
   it("starts with an empty versioned ledger", () => {
-    expect(EMPTY_LEDGER).toEqual({ version: 1, works: {}, approvals: {} });
+    expect(EMPTY_LEDGER).toEqual({ version: 1, tasks: {}, works: {}, approvals: {} });
     expect(TOOL_CAPABILITIES).toEqual(["read", "write", "edit", "bash"]);
   });
 });
@@ -147,6 +159,9 @@ describe("principal wire schema", () => {
 });
 
 describe("ledger wire schemas", () => {
+  it("rejects results on non-done tasks", () => {
+    expect(safeParseWire(TaskRecordSchema, { ...task, status: "open" }).success).toBe(false);
+  });
   it.each([0, 1.5, 201])("rejects maxTurns of %s", (maxTurns) => {
     expect(safeParseWire(WorkerWorkSchema, { ...workRecord.work, maxTurns }).success).toBe(false);
   });
@@ -157,6 +172,7 @@ describe("ledger wire schemas", () => {
 
   it.each(["constructor", "prototype", "__proto__"])("rejects the ledger ID %s", (id) => {
     for (const [map, entry] of [
+      ["tasks", task],
       ["works", workRecord],
       ["approvals", approval],
     ] as const) {
@@ -200,6 +216,7 @@ describe("timeline wire schemas", () => {
     const snapshot = {
       ledger: {
         version: 1,
+        tasks: { [task.id]: task },
         works: { "work-1": workRecord },
         approvals: { p1: approval },
       },

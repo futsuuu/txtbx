@@ -39,6 +39,17 @@ export const RunRequestsDoc = defineDoc<Record<string, string>>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 32,
 });
 
+// Bind client request IDs to tasks in the same commit that admits their notices.
+export const TaskRequestsDoc = defineDoc<Record<string, string>>({
+  kind: "txtbx.task-requests",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 32,
+});
+
 // The live run failure is replaced by the next run. Remember which abort we
 // already projected so reopening before that run does not duplicate events.
 export const AbortProjectionDoc = defineDoc<{ taskId?: number }>({

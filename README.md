@@ -1,10 +1,10 @@
 # txtbx
 
-Headless agent harness prototype built on Pi Durable. The orchestrator routes
-work but cannot execute file or shell tools itself; workers run in isolated
-child conversations with an explicit capability subset and return a structured
-report. Surfaces are durable artifacts — OpenUI is one surface format, not
-part of the core.
+Headless agent harness prototype built on Pi Durable. The orchestrator manages
+tasks and delegates work but cannot execute file or shell tools itself. Workers
+run in isolated child conversations with an explicit capability subset and
+return a structured report. Surfaces are durable artifacts — OpenUI is one
+surface format, not part of the core.
 
 ## Quick start
 
@@ -24,6 +24,7 @@ vp run dev
 # or use the CLI as a client
 vp run txtbx -- run --daemon-url http://127.0.0.1:7337 "Inspect this workspace"
 TXTBX_DAEMON_URL=http://127.0.0.1:7337 vp run txtbx -- inspect
+vp run txtbx -- tasks --daemon-url http://127.0.0.1:7337
 # watch the timeline and live text (Ctrl-C to disconnect)
 curl -N http://127.0.0.1:7337/events
 
@@ -44,6 +45,10 @@ Switching to this version requires a fresh database; there is no migration.
 `--model` / `--worker-model` accept `provider/modelId`. `inspect` does not
 resume pending work. `--read-only` grants workers only `read`, confined to
 the txtbx root; it is not a sandbox.
+
+Add tasks in the web UI or with `POST /tasks`. `txtbx tasks` lists tasks
+from the daemon when configured, or from the local database otherwise;
+`txtbx inspect` also shows local tasks. Both commands support `--json`.
 
 Run `vp run ready` to build, check, and test the workspace. A build is not
 required before starting the CLI or the web dev server.
@@ -74,6 +79,16 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
   queued run was aborted before its prompt reached the transcript, the
   original text is unavailable: retries return `409` with code
   `legacy_prompt_unavailable` and do not bind the supplied text to that ID.
+- `GET /tasks` — list task records.
+- `POST /tasks` — create an open task from `{ "title": "…", "description": "…", "requestId": "…" }`
+  (description and request ID optional). Returns `201` once the task and its
+  notification are durable. Retrying a request ID returns the current task
+  record without another notification. If a run fails with a notice still
+  queued, submit a new prompt to let the orchestrator pick it up.
+- `PATCH /tasks/<id>` — update at least one of `title`, `description`, `status`, or
+  `result`, and return the updated record. Status is `open`, `in_progress`,
+  `done`, `blocked`, or `cancelled`. Only `done` tasks may have a result;
+  moving out of `done` clears it.
 - `POST /invoke` — invoke a bound surface tool.
 - `POST /abort` — stop the current run and its workers. No request body is
   needed; returns `200` with `{"status":"aborted"}` or `{"status":"idle"}`.

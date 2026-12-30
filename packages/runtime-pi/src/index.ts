@@ -4,8 +4,12 @@ export {
   createCapabilityGuardExtension,
   createOrchestratorExtension,
   createWorkerExtension,
+  CREATE_TASK_TOOL,
   DELEGATE_WORKER_TOOL,
+  LIST_TASKS_TOOL,
+  LIST_WORKS_TOOL,
   PUBLISH_SURFACE_TOOL,
+  UPDATE_TASK_TOOL,
   type OrchestratorExtensionOptions,
 } from "./extensions.ts";
 export {

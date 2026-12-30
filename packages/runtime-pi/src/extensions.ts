@@ -13,13 +13,32 @@ import {
   toJsonValue,
   TxtbxValidationError,
 } from "@txtbx/core";
-import { TOOL_CAPABILITIES } from "@txtbx/protocol";
-import type { CapabilityPolicy, ModelRef, SurfaceArtifact, WorkerReport } from "@txtbx/protocol";
+import { TASK_STATUSES, TOOL_CAPABILITIES } from "@txtbx/protocol";
+import type {
+  CapabilityPolicy,
+  JsonValue,
+  ModelRef,
+  SurfaceArtifact,
+  TaskRecord,
+  WorkerReport,
+  WorkRecord,
+} from "@txtbx/protocol";
 import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
-import { SurfaceArtifactsDoc, WorkDoc } from "./documents.ts";
+import { LedgerDoc, SurfaceArtifactsDoc, WorkDoc } from "./documents.ts";
+import {
+  createTaskRecord,
+  listTaskRecords,
+  readTask,
+  saveTask,
+  updateTaskRecord,
+} from "./tasks.ts";
 import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
 
+export const CREATE_TASK_TOOL = "create_task";
+export const UPDATE_TASK_TOOL = "update_task";
+export const LIST_TASKS_TOOL = "list_tasks";
+export const LIST_WORKS_TOOL = "list_works";
 export const DELEGATE_WORKER_TOOL = "delegate_worker";
 export const PUBLISH_SURFACE_TOOL = "publish_surface";
 
@@ -35,12 +54,106 @@ export type OrchestratorExtensionOptions = {
 export function createOrchestratorExtension(options: OrchestratorExtensionOptions): Extension {
   const now = options.now ?? (() => new Date());
 
+  const createTask = defineTool({
+    name: CREATE_TASK_TOOL,
+    description: "Record a result to achieve as a new open task.",
+    parameters: obj({ title: str(), description: opt(str()) }),
+    structuredOutputSchema: unsafe<TaskRecord>(),
+    replay: "safe",
+    executionMode: "sequential",
+    execute: async (args, api, context) => {
+      assertOrchestratorCapability(options.policy, "txtbx.task.create");
+      const rootConversationId = options.rootConversationId();
+      const record = await api.commit(async (tx) => {
+        const id = `task-tool-${api.taskId}`;
+        const existing = await readTask(tx, rootConversationId, id);
+        if (existing !== undefined) {
+          return existing;
+        }
+        const created = createTaskRecord(args, id, now());
+        await saveTask(tx, rootConversationId, created);
+        return created;
+      }, context);
+      return structuredToolResult(record);
+    },
+  });
+
+  const updateTask = defineTool({
+    name: UPDATE_TASK_TOOL,
+    description:
+      "Update a task by ID. Omit fields to leave them unchanged. Only done tasks have a result. Only the user can change a done or cancelled task's status.",
+    parameters: obj({
+      taskId: str(),
+      title: opt(str()),
+      description: opt(str()),
+      status: opt(oneOf(TASK_STATUSES)),
+      result: opt(str()),
+    }),
+    structuredOutputSchema: unsafe<TaskRecord>(),
+    // A replay could overwrite an intervening update from the daemon API.
+    replay: "unsafe",
+    executionMode: "sequential",
+    execute: async ({ taskId, ...changes }, api, context) => {
+      assertOrchestratorCapability(options.policy, "txtbx.task.update");
+      const record = await api.commit(
+        (tx) =>
+          updateTaskRecord(
+            tx,
+            options.rootConversationId(),
+            taskId,
+            changes,
+            now(),
+            "orchestrator",
+          ),
+        context,
+      );
+      if (record === undefined) {
+        throw new TxtbxValidationError([`unknown task: ${taskId}`]);
+      }
+      return structuredToolResult(record);
+    },
+  });
+
+  const listTasks = defineTool({
+    name: LIST_TASKS_TOOL,
+    description: "List all current task records in the ledger.",
+    parameters: obj({}),
+    structuredOutputSchema: unsafe<Array<TaskRecord>>(),
+    replay: "safe",
+    execute: async (_arguments, api, context) => {
+      assertOrchestratorCapability(options.policy, "txtbx.tasks.list");
+      const records = await api.commit(
+        (tx) => listTaskRecords(tx, options.rootConversationId()),
+        context,
+      );
+      return structuredToolResult(records);
+    },
+  });
+
+  const listWorks = defineTool({
+    name: LIST_WORKS_TOOL,
+    description:
+      "List current work records, including status, optional task ID, and worker reports.",
+    parameters: obj({}),
+    structuredOutputSchema: unsafe<Array<WorkRecord>>(),
+    replay: "safe",
+    execute: async (_arguments, api, context) => {
+      assertOrchestratorCapability(options.policy, "txtbx.works.list");
+      const records = await api.commit(async (tx) => {
+        const ledger = await tx.doc(LedgerDoc, options.rootConversationId());
+        return copyJson(Object.values(ledger.works));
+      }, context);
+      return structuredToolResult(records);
+    },
+  });
+
   const delegateWorker = defineTool({
     name: DELEGATE_WORKER_TOOL,
     description:
       "Delegate one bounded, self-contained piece of work to an isolated worker and wait for its structured report. The orchestrator has no direct file or shell tools.",
     parameters: obj({
       objective: str({ description: "The concrete outcome the worker must produce." }),
+      taskId: opt(str({ description: "ID of an existing task this work supports, if any." })),
       context: opt(
         str({
           description: "Only the context the worker needs; do not paste the whole conversation.",
@@ -65,6 +178,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
       const work = normalizeWorkerWork(
         {
           objective: args.objective,
+          ...(args.taskId === undefined ? {} : { taskId: args.taskId }),
           ...(args.context === undefined ? {} : { context: args.context }),
           ...(args.acceptanceCriteria === undefined
             ? {}
@@ -173,12 +287,12 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
 
   return defineExtension({
     name: "txtbx-orchestrator",
-    tools: [delegateWorker, publishSurface],
+    tools: [createTask, updateTask, listTasks, listWorks, delegateWorker, publishSurface],
     sections: [
       section(
         "txtbx-orchestrator",
         () =>
-          "The orchestrator routes work to workers and publishes surface artifacts. It does not execute file or shell operations itself.",
+          "The orchestrator manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself.",
       ),
     ],
   });
@@ -245,6 +359,13 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
       }),
     ],
   });
+}
+
+function structuredToolResult(value: JsonValue) {
+  return {
+    output: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+    structuredOutput: value,
+  };
 }
 
 function assertOrchestratorCapability(policy: CapabilityPolicy, capability: string): void {

@@ -1,11 +1,14 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { TxtbxValidationError } from "@txtbx/core";
 import {
+  CreateTaskRequestSchema,
   InvokeRequestSchema,
   JsonObjectSchema,
   RunRequestSchema,
   safeParseWire,
+  UpdateTaskRequestSchema,
 } from "@txtbx/protocol";
 import type {
   ErrorResponse,
@@ -38,7 +41,8 @@ const HEARTBEAT_MS = 15_000;
 const SHUTDOWN_GRACE_MS = 3000;
 
 type Mutation =
-  | { event: "run" | "invoke" | "abort" }
+  | { event: "run" | "invoke" | "abort" | "create_task" }
+  | { event: "update_task"; encodedTaskId: string }
   | { event: ApprovalAction; encodedApprovalId: string };
 type EventLog =
   | TimelineLog<TimelineItem, { ledger: TxtbxLedger }>
@@ -109,7 +113,7 @@ export async function startDaemon(
     const url = request.url ?? "";
     const path = url.split("?", 1)[0];
     const query = url.slice(path.length + 1);
-    const mutation = request.method === "POST" ? matchMutation(path) : undefined;
+    const mutation = matchMutation(request.method, path);
     const timelineRoute = request.method === "GET" ? matchTimeline(path) : undefined;
     let status = 200;
     let json: string;
@@ -118,6 +122,11 @@ export async function startDaemon(
       if (mutation !== undefined) {
         checkWriteOrigin(request);
         body = await handleMutation(runtime, request, mutation);
+        if (mutation.event === "create_task") {
+          status = 201;
+        }
+      } else if (request.method === "GET" && path === "/tasks") {
+        body = await runtime.listTasks();
       } else if (request.method === "GET" && path === "/health") {
         body = { ok: true } satisfies HealthResponse;
       } else if (request.method === "GET" && path === "/snapshot") {
@@ -150,6 +159,9 @@ export async function startDaemon(
       let code: ErrorResponse["code"];
       if (error instanceof HttpError) {
         status = error.status;
+        message = error.message;
+      } else if (error instanceof TxtbxValidationError && mutation?.event === "update_task") {
+        status = 400;
         message = error.message;
       } else if (error instanceof RunRequestConflictError) {
         status = 409;
@@ -378,15 +390,24 @@ function matchTimeline(
   return undefined;
 }
 
-function matchMutation(path: string | undefined): Mutation | undefined {
+function matchMutation(method: string | undefined, path: string): Mutation | undefined {
+  if (method === "PATCH") {
+    const encodedTaskId = /^\/tasks\/([^/]+)$/.exec(path)?.[1];
+    return encodedTaskId === undefined ? undefined : { event: "update_task", encodedTaskId };
+  }
+  if (method !== "POST") {
+    return undefined;
+  }
+  if (path === "/tasks") {
+    return { event: "create_task" };
+  }
   if (path === "/run" || path === "/invoke") {
     return { event: path === "/run" ? "run" : "invoke" };
   }
   if (path === "/abort") {
     return { event: "abort" };
   }
-  const [, encodedApprovalId, action] =
-    /^\/approvals\/([^/]+)\/(approve|reject)$/.exec(path ?? "") ?? [];
+  const [, encodedApprovalId, action] = /^\/approvals\/([^/]+)\/(approve|reject)$/.exec(path) ?? [];
   if (encodedApprovalId !== undefined && (action === "approve" || action === "reject")) {
     return { event: action, encodedApprovalId };
   }
@@ -395,6 +416,31 @@ function matchMutation(path: string | undefined): Mutation | undefined {
 
 async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, mutation: Mutation) {
   switch (mutation.event) {
+    case "create_task": {
+      const parsed = safeParseWire(CreateTaskRequestSchema, await readJsonObject(request));
+      if (!parsed.success) {
+        throw new HttpError(
+          400,
+          "task creation requires a nonempty title and optional string description and requestId",
+        );
+      }
+      return runtime.createTask(parsed.data);
+    }
+    case "update_task": {
+      const id = decodeId(mutation.encodedTaskId, "task");
+      const parsed = safeParseWire(UpdateTaskRequestSchema, await readJsonObject(request));
+      if (!parsed.success) {
+        throw new HttpError(
+          400,
+          "task update requires at least one valid title, description, status, or result field",
+        );
+      }
+      const record = await runtime.updateTask(id, parsed.data);
+      if (record === undefined) {
+        throw new HttpError(404, `unknown task: ${id}`);
+      }
+      return record;
+    }
     case "run": {
       const parsed = safeParseWire(RunRequestSchema, await readJsonObject(request));
       if (!parsed.success) {
@@ -478,7 +524,7 @@ async function readJsonObject(request: IncomingMessage): Promise<JsonObject> {
   return parsed.data;
 }
 
-function decodeId(encoded: string, kind: "approval" | "work"): string {
+function decodeId(encoded: string, kind: "approval" | "task" | "work"): string {
   try {
     return decodeURIComponent(encoded);
   } catch (error) {

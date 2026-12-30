@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
+import { EMPTY_LEDGER } from "@txtbx/protocol";
 
 const cursor = (seq: number) => ({ logId: "orchestrator", seq });
 const id = (seq: number) => `${cursor(seq).logId}:${seq}`;
@@ -12,7 +13,7 @@ const snapshot = (seq: number, text: string, reset = false) => ({
   cursor: cursor(seq),
   reset,
   partial: null,
-  ledger: { version: 1, works: {}, approvals: {} },
+  ledger: EMPTY_LEDGER,
   timeline: { events: [message(seq, text)], hasMore: false, nextBefore: null },
 });
 

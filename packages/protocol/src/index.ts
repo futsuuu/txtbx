@@ -77,6 +77,8 @@ function readonlyObject<const Shape extends z.ZodRawShape>(shape: Shape) {
 }
 
 const nonnegativeInteger = z.int().nonnegative();
+// Validate nonblank strings without normalizing the original text or IDs.
+const nonblank = z.string().refine((value) => value.trim().length > 0, "Expected nonblank text");
 
 export const ModelRefSchema = readonlyObject({ provider: z.string(), modelId: z.string() });
 export type ModelRef = z.infer<typeof ModelRefSchema>;
@@ -95,9 +97,28 @@ export const PrincipalSchema = readonlyOutput(
 );
 export type Principal = z.infer<typeof PrincipalSchema>;
 
+export const TASK_STATUSES = ["open", "in_progress", "done", "blocked", "cancelled"] as const;
+export const TaskStatusSchema = z.enum(TASK_STATUSES);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const TaskRecordSchema = readonlyObject({
+  id: z.string(),
+  title: nonblank,
+  description: z.string().optional(),
+  status: TaskStatusSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  result: z.string().optional(),
+}).refine((task) => task.status === "done" || task.result === undefined, {
+  path: ["result"],
+  message: "Only done tasks may have a result",
+});
+export type TaskRecord = z.infer<typeof TaskRecordSchema>;
+
 // WorkerWork specifies one delegation's execution; WorkRecord adds lifecycle state and a report.
 export const WorkerWorkSchema = readonlyObject({
   id: z.string(),
+  taskId: nonblank.optional(),
   objective: z.string(),
   context: z.string(),
   acceptanceCriteria: z.array(z.string()),
@@ -240,6 +261,7 @@ function recordsById<Entry extends z.ZodType>(entry: Entry) {
 
 export const TxtbxLedgerSchema = readonlyObject({
   version: z.literal(1),
+  tasks: recordsById(TaskRecordSchema),
   works: recordsById(WorkRecordSchema),
   approvals: recordsById(ApprovalRecordSchema),
 });
@@ -247,6 +269,7 @@ export type TxtbxLedger = z.infer<typeof TxtbxLedgerSchema>;
 
 export const EMPTY_LEDGER: TxtbxLedger = {
   version: 1,
+  tasks: {},
   works: {},
   approvals: {},
 };
@@ -268,6 +291,7 @@ export const TimelineItemSchema = readonlyOutput(
       text: z.string(),
     }),
     z.object({ ...itemId, type: z.literal("run.aborted") }),
+    z.object({ ...itemId, type: z.literal("task"), record: TaskRecordSchema }),
     z.object({ ...itemId, type: z.literal("work"), record: WorkRecordSchema }),
     z.object({ ...itemId, type: z.literal("surface"), artifact: SurfaceArtifactSchema }),
     z.object({ ...itemId, type: z.literal("approval"), record: ApprovalRecordSchema }),
@@ -372,8 +396,22 @@ export const WorkerTimelineSnapshotSchema = readonlyObject({
 });
 export type WorkerTimelineSnapshot = z.infer<typeof WorkerTimelineSnapshotSchema>;
 
-// Validate nonblank strings without normalizing the original text or IDs.
-const nonblank = z.string().refine((value) => value.trim().length > 0, "Expected nonblank text");
+export const CreateTaskRequestSchema = readonlyObject({
+  title: nonblank,
+  description: z.string().optional(),
+  requestId: z.string().optional(),
+});
+export type CreateTaskRequest = z.infer<typeof CreateTaskRequestSchema>;
+
+export const UpdateTaskRequestSchema = readonlyObject({
+  title: nonblank.optional(),
+  description: z.string().optional(),
+  status: TaskStatusSchema.optional(),
+  result: z.string().optional(),
+}).refine((changes) => Object.values(changes).some((value) => value !== undefined), {
+  message: "At least one task update field is required",
+});
+export type UpdateTaskRequest = z.infer<typeof UpdateTaskRequestSchema>;
 
 export const RunRequestSchema = readonlyObject({
   prompt: nonblank,
@@ -433,6 +471,7 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
 
 export type WorkerWorkInput = {
   readonly objective: string;
+  readonly taskId?: string;
   readonly context?: string;
   readonly acceptanceCriteria?: Array<string>;
   readonly capabilities?: Array<ToolCapability>;

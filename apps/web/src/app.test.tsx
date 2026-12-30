@@ -1,9 +1,9 @@
 import { EMPTY_LEDGER } from "@txtbx/protocol";
-import type { ApprovalRecord, TimelineItem, WorkRecord } from "@txtbx/protocol";
+import type { ApprovalRecord, TaskRecord, TimelineItem, WorkRecord } from "@txtbx/protocol";
 import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { button, findButton, mount } from "../tests/dom.ts";
+import { button, enterValue, findButton, mount } from "../tests/dom.ts";
 import { Source } from "../tests/event-source.ts";
 import { App } from "./app.tsx";
 
@@ -111,6 +111,73 @@ test("renders artifacts embedded in the snapshot timeline and live events", () =
   expect([...container.querySelectorAll(".surface")].map((element) => element.textContent)).toEqual(
     ["Stored surface", "Live surface"],
   );
+});
+
+test("lists tasks from the ledger, submits a new title, and upserts live task items", async () => {
+  const stored: TaskRecord = {
+    id: "stored-task",
+    title: "Stored task",
+    status: "blocked",
+    createdAt: day,
+    updatedAt: day,
+  };
+  const created: TaskRecord = { ...stored, id: "new-task", title: "New task", status: "open" };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValue(Response.json(created, { status: 201 }));
+  vi.stubGlobal("fetch", fetch);
+  const container = mount(() => <App />);
+  const [root] = Source.connections;
+  root.frame("snapshot", "root:1", {
+    cursor: cursor(1),
+    reset: false,
+    partial: null,
+    timeline: timeline([]),
+    ledger: { ...EMPTY_LEDGER, tasks: { [stored.id]: stored } },
+  });
+  root.frame("run.state", "", { active: false, queued: 0 });
+  root.frame("ready", "", cursor(1));
+  flush();
+  const taskSection = container.querySelector('[aria-labelledby="tasks-heading"]')!;
+  const field = taskSection.querySelector("input")!;
+  expect(taskSection.querySelector("li")?.textContent).toBe("Stored task — blocked");
+  expect(button(taskSection, "Add task").disabled).toBe(true);
+  enterValue(field, "  New task  ");
+  button(taskSection, "Add task").click();
+  await vi.waitFor(() => expect(field.value).toBe(""));
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/tasks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: expect.any(String),
+  });
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+    title: "New task",
+    requestId: expect.any(String),
+  });
+
+  root.frame("timeline", "root:2", {
+    cursor: cursor(2),
+    item: { type: "task", itemId: created.id, record: created },
+  });
+  flush();
+  expect(taskSection.querySelector("li:last-child")?.textContent).toBe("New task — open");
+  root.frame("timeline", "root:3", {
+    cursor: cursor(3),
+    item: {
+      type: "task",
+      itemId: created.id,
+      record: { ...created, status: "done", result: "Delivered" },
+    },
+  });
+  flush();
+  expect([...taskSection.querySelectorAll("li")].map((element) => element.textContent)).toEqual([
+    "Stored task — blocked",
+    "New task — done",
+  ]);
+  const entries = container.querySelectorAll(".timeline li");
+  expect(entries).toHaveLength(1);
+  expect(entries[0]?.textContent).toContain("Task: New task — done");
+  expect(entries[0]?.textContent).toContain("Delivered");
 });
 
 test("keeps the worker feed mounted through an orchestrator reset and restores orchestrator controls", () => {

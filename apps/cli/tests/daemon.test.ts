@@ -21,6 +21,7 @@ import {
   RunStateSchema,
   TextClearSchema,
   TextDeltaSchema,
+  TaskRecordSchema,
   TimelinePageSchema,
   TimelineSnapshotSchema,
   TxtbxAbortResultSchema,
@@ -119,6 +120,240 @@ describe("txtbx daemon", () => {
       await expectHttpError(fetch(`${daemon.url}/works/constructor/${path}`), 404, /unknown work/);
     }
     expect(await runtime.inspect()).toEqual(before);
+  });
+
+  it("creates, lists, and patches durable tasks, and queues notices as regular run inputs", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-tasks-api-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const database = join(directory, "state.sqlite");
+    const noticeStarted = latch();
+    const finishNotice = latch();
+    let noticeText = "";
+    const { daemon, runtime, close } = await openDaemon(
+      onTestFinished,
+      undefined,
+      await openNodeSqliteStorage(database),
+      longResponseModels([
+        async ({ messages }) => {
+          const notice = messages.at(-1);
+          noticeText =
+            notice?.role === "user" && typeof notice.content === "string" ? notice.content : "";
+          noticeStarted.resolve();
+          await finishNotice.promise;
+          return fauxAssistantMessage("First notice handled");
+        },
+        fauxAssistantMessage("Second notice handled"),
+      ]),
+    );
+    const patch = (id: string, body: object, headers = {}) =>
+      fetch(`${daemon.url}/tasks/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+    const events = await openEvents(daemon.url, onTestFinished);
+    expect(parseWire(TimelineSnapshotSchema, (await events()).data).ledger.tasks).toEqual({});
+    await expectHttpError(post(daemon.url, "/tasks", { title: " " }), 400, /nonempty title/);
+    await expectHttpError(
+      post(daemon.url, "/tasks", { title: "Invalid ID", requestId: 42 }),
+      400,
+      /requestId/,
+    );
+    await expectHttpError(
+      post(daemon.url, "/tasks", { title: "Not admitted" }, { Origin: "https://other.example" }),
+      403,
+      /untrusted write origin/,
+    );
+    await expectHttpError(patch("constructor", { status: "blocked" }), 404, /unknown task/);
+
+    try {
+      const submission = {
+        title: "  Deliver report  ",
+        description: "Initial outline",
+        requestId: "deliver-report",
+      };
+      const send = () => post(daemon.url, "/tasks", submission);
+      const [creation, retry] = await Promise.all([send(), send()]);
+      expect(creation.status).toBe(201);
+      expect(retry.status).toBe(201);
+      const created = parseWire(TaskRecordSchema, await creation.json());
+      expect(await retry.json()).toEqual(created);
+      expect(created).toMatchObject({
+        title: "Deliver report",
+        description: "Initial outline",
+        status: "open",
+        updatedAt: created.createdAt,
+      });
+      await noticeStarted.promise;
+      expect(noticeText).toContain(created.id);
+      const added = { type: "task", itemId: created.id, record: created };
+      expect(await nextDurableEvent(events)).toMatchObject({
+        event: "timeline",
+        data: eventWithItem(added),
+      });
+
+      const secondResponse = await post(daemon.url, "/tasks", { title: "Follow-up task" });
+      expect(secondResponse.status).toBe(201);
+      const second = parseWire(TaskRecordSchema, await secondResponse.json());
+      expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
+      expect(await nextDurableEvent(events)).toMatchObject({
+        data: eventWithItem({ type: "task", itemId: second.id }),
+      });
+      await expectHttpError(patch(created.id, { result: "Not done yet" }), 400, /only done tasks/);
+      await expectHttpError(patch(created.id, { status: "unknown" }), 400, /valid .*status/);
+      for (const body of [{}, { stats: "done" }]) {
+        await expectHttpError(patch(created.id, body), 400, /at least one valid/);
+      }
+      await expectHttpError(
+        patch(created.id, { status: "done" }, { Origin: "https://other.example" }),
+        403,
+        /untrusted write origin/,
+      );
+      const changes = {
+        title: "Report delivered",
+        description: "Final outline",
+        status: "done",
+        result: "Sent the report",
+      };
+      const updatedResponse = await patch(created.id, changes);
+      expect(updatedResponse.status).toBe(200);
+      const updated = parseWire(TaskRecordSchema, await updatedResponse.json());
+      expect(updated).toMatchObject({ ...changes, id: created.id, createdAt: created.createdAt });
+      expect(await nextDurableEvent(events)).toMatchObject({
+        data: eventWithItem({ ...added, record: updated }),
+      });
+      const reopenedTask = parseWire(
+        TaskRecordSchema,
+        await (await patch(created.id, { status: "in_progress" })).json(),
+      );
+      expect(reopenedTask).not.toHaveProperty("result");
+      expect(reopenedTask.status).toBe("in_progress");
+      expect(await (await fetch(`${daemon.url}/tasks`)).json()).toEqual([reopenedTask, second]);
+      const remote = await runCli(process.execPath, [
+        cliPath,
+        "tasks",
+        "--daemon-url",
+        daemon.url,
+        "--json",
+      ]);
+      expect(JSON.parse(remote.stdout)).toEqual([reopenedTask, second]);
+      const expectedTasks = { [created.id]: reopenedTask, [second.id]: second };
+      const snapshot = await fetch(`${daemon.url}/snapshot`);
+      expect(parseWire(TxtbxInspectionSchema, await snapshot.json()).ledger.tasks).toEqual(
+        expectedTasks,
+      );
+
+      finishNotice.resolve();
+      await expect.poll(() => runtime.runState()).toEqual({ active: false, queued: 0 });
+      expect((await runtime.timeline.page())?.events.map(({ item }) => item.type)).toEqual([
+        "task",
+        "task",
+        "task",
+        "task",
+        "orchestrator.message",
+        "orchestrator.message",
+      ]);
+      await close();
+
+      const local = await runCli(
+        process.execPath,
+        [cliPath, "inspect", "--fake", "--db", database],
+        {
+          env: { ...process.env, TXTBX_DAEMON_URL: undefined },
+        },
+      );
+      expect(local.stdout).toContain("tasks: 2");
+      expect(local.stdout).toContain(`${created.id}: Report delivered (in_progress)`);
+      const restarted = await openDaemon(
+        onTestFinished,
+        undefined,
+        await openNodeSqliteStorage(database),
+      );
+      const restartedRetry = await post(restarted.daemon.url, "/tasks", submission);
+      expect(restartedRetry.status).toBe(201);
+      expect(await restartedRetry.json()).toEqual(reopenedTask);
+      expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 0 });
+      const restartedEvents = await openEvents(restarted.daemon.url, onTestFinished);
+      const restartedSnapshot = parseWire(TimelineSnapshotSchema, (await restartedEvents()).data);
+      expect(restartedSnapshot.ledger.tasks).toEqual(expectedTasks);
+      expect(
+        restartedSnapshot.timeline.events
+          .map(({ item }) => item)
+          .filter((item) => item.type === "task" && item.itemId === created.id),
+      ).toEqual([added, { ...added, record: updated }, { ...added, record: reopenedTask }]);
+    } finally {
+      finishNotice.resolve();
+    }
+  });
+
+  it("keeps a task notice queued across failure and restart until a new prompt arrives", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-pending-notice-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const database = join(directory, "state.sqlite");
+    const runStarted = latch();
+    const failRun = latch();
+    const { daemon, runtime, close } = await openDaemon(
+      onTestFinished,
+      undefined,
+      await openNodeSqliteStorage(database),
+      longResponseModels([
+        async () => {
+          runStarted.resolve();
+          await failRun.promise;
+          return fauxAssistantMessage([], { stopReason: "error", errorMessage: "fake failure" });
+        },
+      ]),
+    );
+    const firstRun = post(daemon.url, "/run", { prompt: "Run before the notice" });
+    const submission = { title: "Pending task", requestId: "pending-task" };
+    let taskId: string;
+    try {
+      await runStarted.promise;
+      const creation = await post(daemon.url, "/tasks", submission);
+      expect(creation.status).toBe(201);
+      taskId = parseWire(TaskRecordSchema, await creation.json()).id;
+      expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
+    } finally {
+      failRun.resolve();
+    }
+    expect(parseWire(TxtbxRunResultSchema, await (await firstRun).json()).status).toBe(
+      "unanswered",
+    );
+    expect(await runtime.runState()).toEqual({ active: false, queued: 1 });
+    await close();
+
+    const restarted = await openDaemon(
+      onTestFinished,
+      undefined,
+      await openNodeSqliteStorage(database),
+      longResponseModels([
+        ({ messages }) => {
+          expect(
+            messages.filter(
+              (message) =>
+                message.role === "user" &&
+                typeof message.content === "string" &&
+                message.content.includes(taskId),
+            ),
+          ).toHaveLength(1);
+          return fauxAssistantMessage("Notice handled after restart");
+        },
+        fauxAssistantMessage("New prompt handled"),
+      ]),
+    );
+    const retry = await post(restarted.daemon.url, "/tasks", submission);
+    expect(parseWire(TaskRecordSchema, await retry.json()).id).toBe(taskId);
+    expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 1 });
+    const nextRun = await post(restarted.daemon.url, "/run", { prompt: "Check the pending task" });
+    expect(parseWire(TxtbxRunResultSchema, await nextRun.json())).toMatchObject({
+      status: "done",
+      answer: "New prompt handled",
+    });
+    expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 0 });
   });
 
   it("guards every write origin and requires JSON for run and invoke", async ({
@@ -763,7 +998,7 @@ describe("txtbx daemon", () => {
 
     const ledger = await invoke("ledger");
     assert(ledger.status === "completed");
-    expect(ledger.value).toEqual({ version: 1, works: {}, approvals: {} });
+    expect(ledger.value).toEqual({ version: 1, tasks: {}, works: {}, approvals: {} });
     expect(await invoke("surfaces")).toMatchObject({ status: "completed", value: [surface] });
   });
 

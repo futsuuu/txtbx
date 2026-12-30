@@ -38,19 +38,31 @@ runtime spine (conversations, tasks, documents, recovery).
   (`127.0.0.1`, `localhost`, or `[::1]`), preserved through Vite. If sent,
   `Sec-Fetch-Site` must be `same-origin`. The Vite proxy disables CORS for
   reads as well. Origin-less CLI calls still work.
-  `/run` and `/invoke` require `Content-Type: application/json`.
+  `/run`, `/invoke`, and task writes require `Content-Type: application/json`.
+  API task creation admits a follow-up input in the same transaction as the
+  task and its timeline item, and binds the optional client `requestId` to
+  the task in that commit. The input starts an idle orchestrator or queues
+  behind a running one. On run failure, queued inputs are kept but do not
+  advance until a new input arrives. Submit a new `/run` prompt to resume
+  delivery; retrying the task POST with the same ID adds no input.
+  The task row represents the notification in the UI;
+  it is not shown as a human prompt. Aborting can cancel the notification run
+  or withdraw a queued notification without deleting the task. Tool-created
+  tasks and task updates do not enqueue inputs.
 
 ## Timeline delivery
 
-The ledger holds work and approval records. `txtbx.works.list` lists the work
-records. Immutable surfaces are stored by ID in a separate Pi Durable document,
-which `POST /invoke` uses to resolve bindings. `/snapshot` and `/run` return that
-index as top-level `surfaces`. SSE embeds artifacts in timeline items instead,
-including on initial load and backfill. `txtbx.ledger.read` does not return
-surfaces; use `txtbx.surfaces.list` to list them.
+The ledger holds task, work, and approval records. A task describes a result
+without storing a work list. A work record may reference a task via `work.taskId`,
+or it may stand alone. Surfaces can bind the read-only `txtbx.tasks.list` and
+`txtbx.works.list` capabilities. Immutable surfaces are stored by ID in a
+separate Pi Durable document, which `POST /invoke` uses to resolve bindings.
+`/snapshot` and `/run` return that index as top-level `surfaces`. SSE embeds
+artifacts in timeline items instead, including on initial load and backfill.
+`txtbx.ledger.read` does not return surfaces; use `txtbx.surfaces.list` to list them.
 
 An append-only UI timeline projects root prompts and orchestrator text from
-durable messages. Work and approval entries commit with ledger changes;
+durable messages. Task, work, and approval entries commit with ledger changes;
 surface entries commit with artifact publication.
 Invocation entries record outcomes without query payloads.
 Renderer reads can still run on historical surfaces. A `/invoke` caller can
@@ -84,7 +96,8 @@ and worker partials are removed via `text.clear`.
   no SSE ID; it is sent on every connection and when it changes. It is
   independent of display history and drives Abort visibility in both panels.
   Worker drill-down uses work metadata from the ledger and live
-  upserts, not from the currently visible timeline window.
+  upserts, not from the currently visible timeline window. The task list uses
+  the same snapshot and live upsert pattern.
 - The snapshot's `timeline` and `GET /timeline?before=<cursor>` return
   `{ events, hasMore, nextBefore }`. Pages are oldest-first within each page,
   exclude `before`, and prefer to start at a prompt. A turn longer than the
@@ -104,12 +117,14 @@ and worker partials are removed via `text.clear`.
 
 ## Roles
 
-The orchestrator has exactly two tools, `delegate_worker` and
-`publish_surface`, enforced by tool selection and core policy. A worker is a
-child conversation with the orchestrator extension removed; a fail-closed
-`beforeTool` guard checks each call against the durable work and
-current host policy, and confines `read`/`write`/`edit` paths to the txtbx
-root (including through symlinks). A report that is not valid JSON in the
+The orchestrator manages tasks with `create_task`, `update_task`, and
+`list_tasks`, and checks delegated work with `list_works`. It assigns work with
+`delegate_worker` and can publish artifacts with `publish_surface`. Independent
+work may run in parallel; work that could change the same code should be
+serialized. A worker is a child conversation with the orchestrator extension
+removed. A fail-closed `beforeTool` guard checks each call against the durable
+work and current host policy, and confines `read`/`write`/`edit` paths to the
+txtbx root (including through symlinks). A report that is not valid JSON in the
 required shape becomes `blocked`, not success.
 
 Publishing a surface grants no authority. Surface calls go through the

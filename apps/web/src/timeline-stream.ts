@@ -11,7 +11,13 @@ import {
   WorkerTimelinePageSchema,
   WorkerTimelineSnapshotSchema,
 } from "@txtbx/protocol";
-import type { ApprovalRecord, TimelineCursor, TimelineItem, WorkRecord } from "@txtbx/protocol";
+import type {
+  ApprovalRecord,
+  TaskRecord,
+  TimelineCursor,
+  TimelineItem,
+  WorkRecord,
+} from "@txtbx/protocol";
 import { createMemo, createSignal, onSettled } from "solid-js";
 import type { ZodType } from "zod/v4";
 import { errorMessage, readResponse } from "./api.ts";
@@ -23,6 +29,7 @@ export const rootSchemas = {
   event: TimelineEventSchema,
   page: TimelinePageSchema,
   approval: (item: TimelineItem) => (item.type === "approval" ? item.record : undefined),
+  taskRecord: (item: TimelineItem) => (item.type === "task" ? item.record : undefined),
   workRecord: (item: TimelineItem) => (item.type === "work" ? item.record : undefined),
   root: true,
 };
@@ -37,6 +44,7 @@ type StreamSchemas<Item> = {
   event: ZodType<Event<Item>>;
   page: ZodType<Page<Item>>;
   approval?: (item: Item) => ApprovalRecord | undefined;
+  taskRecord?: (item: Item) => TaskRecord | undefined;
   workRecord?: (item: Item) => WorkRecord | undefined;
   root?: boolean;
 };
@@ -162,11 +170,13 @@ export function subscribeTimeline<Item extends { readonly itemId: string }>(
       }
       if (event.cursor.seq > applied.seq) {
         const approval = schemas.approval?.(event.item);
+        const taskRecord = schemas.taskRecord?.(event.item);
         const workRecord = schemas.workRecord?.(event.item);
         apply({
           type: "timeline",
           event,
           ...(approval === undefined ? {} : { approval }),
+          ...(taskRecord === undefined ? {} : { taskRecord }),
           ...(workRecord === undefined ? {} : { workRecord }),
         });
         applied = event.cursor;

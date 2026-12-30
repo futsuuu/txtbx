@@ -2,7 +2,12 @@ import type { Context } from "@earendil-works/chord/context";
 import { AssistantEntry, configure } from "@earendil-works/pi-durable";
 import type { ConversationId, Extension, ToolExecutionApi } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { formatWorkerWorkPrompt, isToolCapability, parseWorkerReport } from "@txtbx/core";
+import {
+  formatWorkerWorkPrompt,
+  isToolCapability,
+  parseWorkerReport,
+  TxtbxValidationError,
+} from "@txtbx/core";
 import type {
   ThinkingLevel,
   WorkerPort,
@@ -60,6 +65,10 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
         return existing.id;
       }
 
+      const ledger = await tx.doc(LedgerDoc, rootConversationId);
+      if (work.taskId !== undefined && !Object.hasOwn(ledger.tasks, work.taskId)) {
+        throw new TxtbxValidationError([`unknown task: ${work.taskId}`]);
+      }
       const created = await tx.createConversation({
         ownership: { kind: "task", taskId: api.taskId },
       });
@@ -80,9 +89,6 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
       workDocument.work = work;
       workDocument.status = "running";
 
-      const ledger = (await tx.doc(LedgerDoc, rootConversationId)) as {
-        works: Record<string, WorkRecord>;
-      };
       const record: WorkRecord = {
         work,
         status: "running",
@@ -144,9 +150,7 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
     }
 
     return api.commit(async (tx) => {
-      const ledger = (await tx.doc(LedgerDoc, rootConversationId)) as {
-        works: Record<string, WorkRecord>;
-      };
+      const ledger = await tx.doc(LedgerDoc, rootConversationId);
       const previous = ledger.works[work.id];
       if (previous?.report !== undefined) {
         return previous.report;
