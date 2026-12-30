@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TxtbxValidationError } from "@txtbx/core";
 import {
+  CreateProjectRequestSchema,
   CreateTaskRequestSchema,
   InvokeRequestSchema,
   JsonObjectSchema,
@@ -15,6 +16,7 @@ import type {
   HealthResponse,
   JsonObject,
   PartialText,
+  ProjectRecord,
   RunState,
   TextClear,
   TextDelta,
@@ -33,6 +35,11 @@ import {
   SurfaceToolLookupError,
 } from "@txtbx/runtime-pi";
 import type { ApprovalAction, TimelineLog, TxtbxRuntime } from "@txtbx/runtime-pi";
+import {
+  openProjectRegistry,
+  ProjectRegistrationError,
+  projectRootIsCurrent,
+} from "./project-registry.ts";
 
 export const DEFAULT_DAEMON_HOST = "127.0.0.1";
 export const DEFAULT_DAEMON_PORT = 7337;
@@ -57,14 +64,21 @@ type EventData = {
   ready: TimelineCursor;
 };
 
-export async function startDaemon(
-  runtime: TxtbxRuntime,
-  {
-    host = DEFAULT_DAEMON_HOST,
-    port = DEFAULT_DAEMON_PORT,
-    shutdownGraceMs = SHUTDOWN_GRACE_MS,
-  } = {},
-): Promise<{ url: string; loopback: boolean; close(): Promise<void> }> {
+export async function startDaemon({
+  stateDirectory,
+  openRuntime,
+  host = DEFAULT_DAEMON_HOST,
+  port = DEFAULT_DAEMON_PORT,
+  shutdownGraceMs = SHUTDOWN_GRACE_MS,
+}: {
+  stateDirectory: string;
+  openRuntime: (project: ProjectRecord, databasePath: string) => Promise<TxtbxRuntime>;
+  host?: string;
+  port?: number;
+  shutdownGraceMs?: number;
+}): Promise<{ url: string; loopback: boolean; close: () => Promise<void> }> {
+  const registry = await openProjectRegistry(stateDirectory);
+  const runtimes = new Map<string, Promise<TxtbxRuntime>>();
   const streams = new Set<ServerResponse>();
   let closing: Promise<void> | undefined;
   const server = createServer((request, response) => {
@@ -75,83 +89,126 @@ export async function startDaemon(
     }
     void handleRequest(request, response);
   });
-  server.listen(port, host);
-  await once(server, "listening");
-  const address = server.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("daemon did not bind a TCP address");
+  try {
+    server.listen(port, host);
+    await once(server, "listening");
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("daemon did not bind a TCP address");
+    }
+    const urlHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
+    return {
+      url: `http://${urlHost}:${address.port}`,
+      loopback: address.address === "::1" || /^(?:::ffff:)?127\./.test(address.address),
+      close: () => (closing ??= shutdown()),
+    };
+  } catch (error) {
+    await registry.close();
+    throw error;
   }
-  const urlHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
-  return {
-    url: `http://${urlHost}:${address.port}`,
-    loopback: address.address === "::1" || /^(?:::ffff:)?127\./.test(address.address),
-    close() {
-      if (closing !== undefined) {
-        return closing;
-      }
-      closing = new Promise((resolve, reject) => {
-        // Bound the HTTP drain without cancelling durable work behind a response.
-        const deadline = setTimeout(() => server.closeAllConnections(), shutdownGraceMs);
-        // On supported Node versions this also closes idle keep-alive sockets.
-        server.close((error) => {
-          clearTimeout(deadline);
-          if (error === undefined) {
-            resolve();
-          } else {
-            reject(error);
-          }
-        });
+
+  async function shutdown() {
+    const drained = new Promise<void>((resolve, reject) => {
+      // Bound the HTTP drain without cancelling durable work behind a response.
+      const deadline = setTimeout(() => server.closeAllConnections(), shutdownGraceMs);
+      server.close((error) => {
+        clearTimeout(deadline);
+        if (error === undefined) {
+          resolve();
+        } else {
+          reject(error);
+        }
       });
-      for (const stream of streams) {
-        stream.destroy();
+    });
+    for (const stream of streams) {
+      stream.destroy();
+    }
+    try {
+      await drained;
+    } finally {
+      try {
+        await closeRuntimes();
+      } finally {
+        await registry.close();
       }
-      return closing;
-    },
-  };
+    }
+  }
+
+  async function closeRuntimes() {
+    const results = await Promise.allSettled(
+      [...runtimes.values()].map(async (opening) => {
+        const runtime = await opening.catch(() => undefined);
+        await runtime?.close();
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+    }
+  }
+
+  function runtimeFor(project: ProjectRecord): Promise<TxtbxRuntime> {
+    const existing = runtimes.get(project.id);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const opening = openProjectRuntime(project).catch((error: unknown) => {
+      runtimes.delete(project.id);
+      throw error;
+    });
+    runtimes.set(project.id, opening);
+    return opening;
+  }
+
+  async function openProjectRuntime(project: ProjectRecord): Promise<TxtbxRuntime> {
+    if (!(await projectRootIsCurrent(project.root))) {
+      throw new HttpError(
+        409,
+        `project root no longer resolves to the registered directory: ${project.root}`,
+      );
+    }
+    return openRuntime(project, registry.databasePath(project.id));
+  }
 
   async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = request.url ?? "";
     const path = url.split("?", 1)[0];
     const query = url.slice(path.length + 1);
-    const mutation = matchMutation(request.method, path);
-    const timelineRoute = request.method === "GET" ? matchTimeline(path) : undefined;
+    const [, encodedProjectId, projectPath = ""] = /^\/projects\/([^/]+)(\/.*)?$/.exec(path) ?? [];
     let status = 200;
     let json: string;
     try {
       let body: unknown;
-      if (mutation !== undefined) {
-        checkWriteOrigin(request);
-        body = await handleMutation(runtime, request, mutation);
-        if (mutation.event === "create_task") {
-          status = 201;
-        }
-      } else if (request.method === "GET" && path === "/tasks") {
-        body = await runtime.listTasks();
-      } else if (request.method === "GET" && path === "/health") {
+      if (request.method === "GET" && path === "/health") {
         body = { ok: true } satisfies HealthResponse;
-      } else if (request.method === "GET" && path === "/snapshot") {
-        body = await runtime.inspect();
-      } else if (timelineRoute !== undefined) {
-        const { encodedWorkId } = timelineRoute;
-        const params = new URLSearchParams(query);
-        if (timelineRoute.kind === "events") {
-          const since = request.headers["last-event-id"] ?? params.get("since");
-          await openEventStream(
-            response,
-            encodedWorkId,
-            since === null ? undefined : decodeCursor(since),
-          );
+      } else if (request.method === "GET" && path === "/projects") {
+        body = registry.list();
+      } else if (request.method === "POST" && path === "/projects") {
+        checkWriteOrigin(request);
+        const parsed = safeParseWire(CreateProjectRequestSchema, await readJsonObject(request));
+        if (!parsed.success) {
+          throw new HttpError(400, "project creation requires a nonempty name and root");
+        }
+        if (response.destroyed) {
           return;
         }
-        const log = await resolveTimeline(encodedWorkId);
-        const before = params.get("before");
-        const cursor = before === null ? undefined : decodeCursor(before);
-        body = cursor === null ? undefined : await log.page(cursor);
-        if (body === undefined) {
-          throw new HttpError(400, "invalid timeline cursor");
-        }
+        body = await registry.create(parsed.data);
+        status = 201;
       } else {
-        throw new HttpError(404, "unknown endpoint");
+        if (encodedProjectId === undefined) {
+          throw new HttpError(404, "unknown endpoint");
+        }
+        const projectId = decodeId(encodedProjectId, "project");
+        const project = registry.find(projectId);
+        if (project === undefined) {
+          throw new HttpError(404, `unknown project: ${projectId}`);
+        }
+        const result = await handleProjectRequest(project, projectPath, query, request, response);
+        if (result === undefined) {
+          return;
+        }
+        ({ body, status = 200 } = result);
       }
       json = JSON.stringify(body);
     } catch (error) {
@@ -160,7 +217,7 @@ export async function startDaemon(
       if (error instanceof HttpError) {
         status = error.status;
         message = error.message;
-      } else if (error instanceof TxtbxValidationError && mutation?.event === "update_task") {
+      } else if (error instanceof ProjectRegistrationError) {
         status = 400;
         message = error.message;
       } else if (error instanceof RunRequestConflictError) {
@@ -197,19 +254,59 @@ export async function startDaemon(
     }
   }
 
-  async function resolveTimeline(encodedWorkId: string | undefined): Promise<EventLog> {
-    if (encodedWorkId === undefined) {
-      return runtime.timeline;
+  async function handleProjectRequest(
+    project: ProjectRecord,
+    path: string,
+    query: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<{ body: object; status?: number } | undefined> {
+    const mutation = matchMutation(request.method, path);
+    if (mutation !== undefined) {
+      checkWriteOrigin(request);
+      const runtime = await runtimeFor(project);
+      if (response.destroyed) {
+        return;
+      }
+      const body = await handleMutation(runtime, request, mutation);
+      return { body, status: mutation.event === "create_task" ? 201 : 200 };
     }
-    const workId = decodeId(encodedWorkId, "work");
-    const log = await runtime.workerTimeline(workId);
-    if (log === undefined) {
-      throw new HttpError(404, `unknown work: ${workId}`);
+    if (request.method !== "GET") {
+      throw new HttpError(404, "unknown endpoint");
     }
-    return log;
+    if (path === "/tasks") {
+      return { body: await (await runtimeFor(project)).listTasks() };
+    }
+    if (path === "/snapshot") {
+      return { body: await (await runtimeFor(project)).inspect() };
+    }
+    const timelineRoute = matchTimeline(path);
+    if (timelineRoute === undefined) {
+      throw new HttpError(404, "unknown endpoint");
+    }
+    const params = new URLSearchParams(query);
+    if (timelineRoute.kind === "events") {
+      const since = request.headers["last-event-id"] ?? params.get("since");
+      await openEventStream(
+        project,
+        response,
+        timelineRoute.encodedWorkId,
+        since === null ? undefined : decodeCursor(since),
+      );
+      return;
+    }
+    const before = params.get("before");
+    const cursor = before === null ? undefined : decodeCursor(before);
+    const log = await resolveTimeline(await runtimeFor(project), timelineRoute.encodedWorkId);
+    const page = cursor === null ? undefined : await log.page(cursor);
+    if (page === undefined) {
+      throw new HttpError(400, "invalid timeline cursor");
+    }
+    return { body: page };
   }
 
   async function openEventStream(
+    project: ProjectRecord,
     response: ServerResponse,
     encodedWorkId: string | undefined,
     resume: TimelineCursor | null | undefined,
@@ -223,17 +320,22 @@ export async function startDaemon(
     let unsubscribe: (() => void) | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let cursor: TimelineCursor | undefined;
+    let runtime: TxtbxRuntime;
     let log: EventLog;
     let sentPartial: PartialText | null = null;
     let sentRunState: RunState | undefined;
     let pending = false;
     let pumping = false;
     let ready = false;
-    // Own the socket before worker lookup or subscription can yield to shutdown.
+    // Own the socket before opening the runtime or looking up the timeline.
     streams.add(response);
     response.once("close", cleanup);
     try {
-      log = await resolveTimeline(encodedWorkId);
+      runtime = await runtimeFor(project);
+      if (response.destroyed) {
+        return;
+      }
+      log = await resolveTimeline(runtime, encodedWorkId);
       if (!response.destroyed) {
         await initialize();
       }
@@ -377,6 +479,21 @@ export async function startDaemon(
   }
 }
 
+async function resolveTimeline(
+  runtime: TxtbxRuntime,
+  encodedWorkId: string | undefined,
+): Promise<EventLog> {
+  if (encodedWorkId === undefined) {
+    return runtime.timeline;
+  }
+  const workId = decodeId(encodedWorkId, "work");
+  const log = await runtime.workerTimeline(workId);
+  if (log === undefined) {
+    throw new HttpError(404, `unknown work: ${workId}`);
+  }
+  return log;
+}
+
 function matchTimeline(
   path: string,
 ): { kind: "timeline" | "events"; encodedWorkId?: string } | undefined {
@@ -435,11 +552,18 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
           "task update requires at least one valid title, description, status, or result field",
         );
       }
-      const record = await runtime.updateTask(id, parsed.data);
-      if (record === undefined) {
-        throw new HttpError(404, `unknown task: ${id}`);
+      try {
+        const record = await runtime.updateTask(id, parsed.data);
+        if (record === undefined) {
+          throw new HttpError(404, `unknown task: ${id}`);
+        }
+        return record;
+      } catch (error) {
+        if (error instanceof TxtbxValidationError) {
+          throw new HttpError(400, error.message);
+        }
+        throw error;
       }
-      return record;
     }
     case "run": {
       const parsed = safeParseWire(RunRequestSchema, await readJsonObject(request));
@@ -524,7 +648,7 @@ async function readJsonObject(request: IncomingMessage): Promise<JsonObject> {
   return parsed.data;
 }
 
-function decodeId(encoded: string, kind: "approval" | "task" | "work"): string {
+function decodeId(encoded: string, kind: "approval" | "project" | "task" | "work"): string {
   try {
     return decodeURIComponent(encoded);
   } catch (error) {

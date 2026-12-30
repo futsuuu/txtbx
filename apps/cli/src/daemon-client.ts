@@ -1,5 +1,7 @@
+import { ListProjectsResponseSchema, parseWire, ProjectRecordSchema } from "@txtbx/protocol";
 import type {
   CapabilityResult,
+  CreateProjectRequest,
   InvokeRequest,
   JsonObject,
   RunRequest,
@@ -17,7 +19,7 @@ export interface TxtbxClient {
   invoke(surfaceId: string, tool: string, args: JsonObject): Promise<CapabilityResult>;
 }
 
-export function createDaemonClient(value: string): TxtbxClient {
+export function createDaemonClient(value: string) {
   const base = new URL(value);
   if (base.protocol !== "http:" && base.protocol !== "https:") {
     throw new Error("daemon URL must use http or https");
@@ -26,13 +28,24 @@ export function createDaemonClient(value: string): TxtbxClient {
     base.pathname += "/";
   }
   return {
-    run: (prompt, options) =>
-      request("run", { prompt, requestId: options?.requestId } satisfies RunRequest),
-    abort: () => request("abort", {}),
-    inspect: () => request("snapshot"),
-    listTasks: () => request("tasks"),
-    invoke: (surfaceId, tool, args) =>
-      request("invoke", { surfaceId, tool, args } satisfies InvokeRequest),
+    async listProjects() {
+      return parseWire(ListProjectsResponseSchema, await request("projects"));
+    },
+    async createProject(project: CreateProjectRequest) {
+      return parseWire(ProjectRecordSchema, await request("projects", project));
+    },
+    forProject(projectId: string): TxtbxClient {
+      const path = `projects/${encodeURIComponent(projectId)}`;
+      return {
+        run: (prompt, options) =>
+          request(`${path}/run`, { prompt, requestId: options?.requestId } satisfies RunRequest),
+        abort: () => request(`${path}/abort`, {}),
+        inspect: () => request(`${path}/snapshot`),
+        listTasks: () => request(`${path}/tasks`),
+        invoke: (surfaceId, tool, args) =>
+          request(`${path}/invoke`, { surfaceId, tool, args } satisfies InvokeRequest),
+      };
+    },
   };
 
   async function request<Result>(path: string, body?: object): Promise<Result> {

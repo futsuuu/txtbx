@@ -1,4 +1,5 @@
 import type { Environment, Plugin, ViteDevServer } from "vite-plus";
+import { defaultStateDirectory } from "./state-directory.ts";
 
 type Lease = { server: ViteDevServer; argv: Array<string>; key: string };
 
@@ -8,8 +9,8 @@ let active: { key: string; close(): Promise<void> } | undefined;
 let pending = Promise.resolve();
 let stopping = false;
 
-export function devDaemon(argv: Array<string>): Plugin {
-  const options = [...argv];
+export function devDaemon(argv: Array<string> = []): Plugin {
+  const options = ["--state-dir", defaultStateDirectory("txtbx-dev"), ...argv];
   const key = JSON.stringify(options);
   const owned = new WeakMap<Environment, Lease>();
   return {
@@ -61,7 +62,7 @@ function reconcile(): Promise<void> {
     }
     const previous = active;
     active = undefined;
-    // A changed config may still bind the same port or open the same DB.
+    // A changed config may still bind the same port or use the same state directory.
     await previous?.close();
     if (target === undefined || stopping || !leases.has(target)) {
       return;

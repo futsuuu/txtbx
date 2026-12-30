@@ -13,20 +13,26 @@ surface format, not part of the core.
 vp install
 
 # deterministic demo, no credentials or network
+mkdir -p /tmp/txtbx-demo
 vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Inspect this workspace"
 vp run txtbx -- inspect --fake --cwd /tmp/txtbx-demo
 
 # start the web UI and daemon together using Pi credentials
 # quit Vite with q + Enter or Ctrl-C to stop both
 vp run dev
-# open the loopback URL printed by Vite; /api is proxied to 127.0.0.1:7337
+# in a browser, open the loopback URL printed by Vite
 
-# or use the CLI as a client
-vp run txtbx -- run --daemon-url http://127.0.0.1:7337 "Inspect this workspace"
-TXTBX_DAEMON_URL=http://127.0.0.1:7337 vp run txtbx -- inspect
-vp run txtbx -- tasks --daemon-url http://127.0.0.1:7337
+# in another terminal, register the root if you haven't already created it in the UI
+export TXTBX_DAEMON_URL=http://127.0.0.1:7337
+vp run txtbx -- project add "My workspace" "$PWD"
+vp run txtbx -- projects
+project_id='paste-the-id-from-the-project-list'
+vp run txtbx -- run --project "$project_id" "Inspect this workspace"
+vp run txtbx -- inspect --project "$project_id"
+vp run txtbx -- tasks --project "$project_id"
 # watch the timeline and live text (Ctrl-C to disconnect)
-curl -N http://127.0.0.1:7337/events
+curl -N "$TXTBX_DAEMON_URL/projects/$project_id/events"
+unset TXTBX_DAEMON_URL
 
 # real model (Pi CLI credentials from ~/.pi/agent/auth.json,
 # openai/gpt-6.2-sol for both roles by default)
@@ -34,21 +40,33 @@ vp run txtbx -- run --cwd "$PWD" --read-only "Inspect this repository"
 vp run txtbx -- inspect --cwd "$PWD"
 ```
 
-`vp run dev` uses the same credentials as the CLI (`~/.pi/agent/auth.json`
-by default; set `TXTBX_PI_AUTH_FILE` to an absolute path to use another file).
-Both roles default to `openai/gpt-6.2-sol`. The daemon runs workers from the
-repository root and stores development state in `.txtbx/dev.sqlite`.
-Vite starts and stops the daemon with the dev server. Port 7337 must be free.
+Vite starts and stops a daemon on port 7337 and proxies `/api` to it.
+Dev state defaults to `$XDG_STATE_HOME/txtbx-dev` (or `~/.local/state/txtbx-dev`).
+Register and select a project to use its timeline, tasks, and composer.
+Use **Refresh projects** to pick up registrations made elsewhere. CLI
+`project add` sends absolute roots unchanged and prefixes relative roots
+with the client's current directory; the daemon resolves symlinks and `..`.
 
-State otherwise defaults to `<cwd>/.txtbx/state.sqlite` (`--db` to change).
-Switching to this version requires a fresh database; there is no migration.
-`--model` / `--worker-model` accept `provider/modelId`. `inspect` does not
-resume pending work. `--read-only` grants workers only `read`, confined to
-the txtbx root; it is not a sandbox.
+For a standalone daemon, run `vp run txtbx -- daemon`. Its state defaults to
+`$XDG_STATE_HOME/txtbx` (or `~/.local/state/txtbx`). Set `TXTBX_STATE_DIR` to
+override either default, or use `--state-dir` for the standalone daemon.
+The state directory must not be inside or equal to any registered root.
+Only one daemon can own a state directory. If an unclean exit leaves
+`daemon.lock`, remove it only after confirming no daemon is using that
+state directory. There is no migration from the old daemon database.
 
-Add tasks in the web UI or with `POST /tasks`. `txtbx tasks` lists tasks
-from the daemon when configured, or from the local database otherwise;
-`txtbx inspect` also shows local tasks. Both commands support `--json`.
+The daemon's model, thinking, read-only, fake, and auth settings apply to
+all its projects. Both model roles default to `openai/gpt-6.2-sol` and use
+`~/.pi/agent/auth.json` by default (override with `--auth-file` or
+`TXTBX_PI_AUTH_FILE`). `--model` and `--worker-model` take `provider/modelId`.
+`--read-only` restricts workers to `read` within the project root; it is not
+a sandbox.
+
+Without a daemon URL, `run`, `inspect`, `tasks`, and `invoke` still use an
+implicit local project. `--cwd` defaults to the current directory and `--db`
+to `<cwd>/.txtbx/state.sqlite`. With a daemon URL (`--daemon-url` or
+`TXTBX_DAEMON_URL`), those commands and `abort` require `--project <id>`.
+`inspect` does not resume pending work.
 
 Run `vp run ready` to build, check, and test the workspace. A build is not
 required before starting the CLI or the web dev server.
@@ -73,28 +91,22 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
 
 ## Daemon API
 
-- `GET /health`, `GET /snapshot` — liveness and inspection (ledger and surface index).
-- `POST /run` — submit a prompt. Retrying with the same `requestId` and
-  exact prompt reuses the original run, even after restart. If a legacy
-  queued run was aborted before its prompt reached the transcript, the
-  original text is unavailable: retries return `409` with code
-  `legacy_prompt_unavailable` and do not bind the supplied text to that ID.
-- `GET /tasks` — list task records.
-- `POST /tasks` — create an open task from `{ "title": "…", "description": "…", "requestId": "…" }`
-  (description and request ID optional). Returns `201` once the task and its
-  notification are durable. Retrying a request ID returns the current task
-  record without another notification. If a run fails with a notice still
-  queued, submit a new prompt to let the orchestrator pick it up.
-- `PATCH /tasks/<id>` — update at least one of `title`, `description`, `status`, or
-  `result`, and return the updated record. Status is `open`, `in_progress`,
-  `done`, `blocked`, or `cancelled`. Only `done` tasks may have a result;
-  moving out of `done` clears it.
-- `POST /invoke` — invoke a bound surface tool.
-- `POST /abort` — stop the current run and its workers. No request body is
-  needed; returns `200` with `{"status":"aborted"}` or `{"status":"idle"}`.
-  CLI: `txtbx abort --daemon-url http://127.0.0.1:7337`.
-- `GET /events`, `GET /timeline` — live updates and history. See
-  [architecture](docs/architecture.md) for worker streams and approvals.
+- `GET /health` — daemon liveness.
+- `GET /projects` — list records `{ id, name, root, createdAt }`.
+- `POST /projects` — register `{ name, root }` and return the record (`201`).
+  Use an absolute directory on the daemon host. Invalid or already registered
+  roots return `400`.
+
+All runtime routes are relative to `/projects/<projectId>`. Unknown projects
+return `404`; there are no unprefixed runtime routes.
+
+| Method | Routes                                                                                                     |
+| ------ | ---------------------------------------------------------------------------------------------------------- |
+| GET    | `/snapshot`, `/tasks`, `/events`, `/timeline`, `/works/<workId>/events`, `/works/<workId>/timeline`        |
+| POST   | `/run`, `/abort`, `/tasks`, `/invoke`, `/approvals/<approvalId>/approve`, `/approvals/<approvalId>/reject` |
+| PATCH  | `/tasks/<taskId>`                                                                                          |
+
+See [architecture](docs/architecture.md) for request and streaming behavior.
 
 ## Packages
 

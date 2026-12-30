@@ -24,7 +24,7 @@ await released;
 const gate = new EventEmitter();
 let restarting = false;
 if (!inline) {
-  await writeConfig("before.sqlite");
+  await writeConfig("before");
 }
 const vite = await createServer({
   root,
@@ -45,7 +45,7 @@ const vite = await createServer({
         }
       },
     },
-    ...(inline ? [devDaemon(daemonArgs("before.sqlite"))] : []),
+    ...(inline ? [devDaemon(daemonArgs("before"))] : []),
   ],
 });
 try {
@@ -55,10 +55,10 @@ try {
   if (scenario === "reload") {
     await vite.restart();
     await assertHealthy();
-    await writeConfig("after.sqlite");
+    await writeConfig("after");
     await vite.restart();
     await assertHealthy();
-    await access(join(root, "after.sqlite"));
+    await access(join(root, "after"));
   } else if (inline) {
     restarting = true;
     await vite.restart();
@@ -91,14 +91,14 @@ async function assertHealthy(): Promise<void> {
   assert.deepEqual(await response.json(), { ok: true });
 }
 
-function daemonArgs(db: string): Array<string> {
-  return ["--fake", "--cwd", root, "--port", String(port), "--db", join(root, db)];
+function daemonArgs(stateDirectory: string): Array<string> {
+  return ["--fake", "--port", String(port), "--state-dir", join(root, stateDirectory)];
 }
 
-async function writeConfig(db: string): Promise<void> {
+async function writeConfig(stateDirectory: string): Promise<void> {
   await writeFile(
     configFile,
     `import { devDaemon } from ${JSON.stringify(pluginUrl.href)};
-     export default { plugins: [devDaemon(${JSON.stringify(daemonArgs(db))})] };`,
+     export default { plugins: [devDaemon(${JSON.stringify(daemonArgs(stateDirectory))})] };`,
   );
 }

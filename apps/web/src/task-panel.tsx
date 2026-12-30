@@ -4,6 +4,7 @@ import { createSignal, For, Show } from "solid-js";
 import { errorMessage, post } from "./api.ts";
 
 export function TaskPanel(props: {
+  projectPath: string;
   tasks: ReadonlyMap<string, TaskRecord>;
   connected: boolean;
   hidden: boolean;
@@ -26,7 +27,7 @@ export function TaskPanel(props: {
     setAdding(true);
     setError("");
     try {
-      await post("/tasks", TaskRecordSchema, submission);
+      await post(`${props.projectPath}/tasks`, TaskRecordSchema, submission);
       retry = undefined;
       setTitle("");
     } catch (error_) {

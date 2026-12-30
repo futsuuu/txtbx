@@ -396,6 +396,19 @@ export const WorkerTimelineSnapshotSchema = readonlyObject({
 });
 export type WorkerTimelineSnapshot = z.infer<typeof WorkerTimelineSnapshotSchema>;
 
+export const ProjectRecordSchema = readonlyObject({
+  id: z.uuid(),
+  name: nonblank,
+  root: nonblank,
+  createdAt: z.iso.datetime(),
+});
+export type ProjectRecord = z.infer<typeof ProjectRecordSchema>;
+
+export const ListProjectsResponseSchema = readonlyOutput(z.array(ProjectRecordSchema));
+
+export const CreateProjectRequestSchema = readonlyObject({ name: nonblank, root: nonblank });
+export type CreateProjectRequest = z.infer<typeof CreateProjectRequestSchema>;
+
 export const CreateTaskRequestSchema = readonlyObject({
   title: nonblank,
   description: z.string().optional(),
@@ -442,7 +455,7 @@ export type TxtbxRunResult = z.infer<typeof TxtbxRunResultSchema>;
 export const TxtbxAbortResultSchema = readonlyObject({ status: z.enum(["aborted", "idle"]) });
 export type TxtbxAbortResult = z.infer<typeof TxtbxAbortResultSchema>;
 
-/** The inspection response from GET /snapshot (not the SSE snapshot). */
+/** The project inspection response (not the SSE snapshot). */
 export const TxtbxInspectionSchema = readonlyObject({
   rootConversationId: z.string(),
   cwd: z.string(),

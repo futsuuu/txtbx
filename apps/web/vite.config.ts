@@ -1,14 +1,10 @@
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import solid from "@solidjs/vite-plugin";
 import { devDaemon } from "@txtbx/cli/dev";
 import { defineConfig } from "vite-plus";
 import { playwright } from "vite-plus/test/browser-playwright";
 
-const repo = fileURLToPath(new URL("../../", import.meta.url));
-
 export default defineConfig({
-  plugins: [solid(), devDaemon(["--cwd", repo, "--db", join(repo, ".txtbx", "dev.sqlite")])],
+  plugins: [solid(), devDaemon()],
   test: {
     projects: [
       { extends: true, test: { name: "unit", environment: "node", include: ["src/**/*.test.ts"] } },

@@ -2,6 +2,7 @@ import { CreateTaskRequestSchema, parseWire } from "@txtbx/protocol";
 import { flush } from "solid-js";
 import { expect, test, vi } from "vite-plus/test";
 import { button, enterValue, mount } from "../tests/dom.ts";
+import { projectPath } from "../tests/projects.ts";
 import { TaskPanel } from "./task-panel.tsx";
 
 test("reuses the task request ID only when retrying unchanged form content", async ({
@@ -12,7 +13,9 @@ test("reuses the task request ID only when retrying unchanged form content", asy
   onTestFinished(() => {
     vi.unstubAllGlobals();
   });
-  const container = mount(() => <TaskPanel tasks={new Map()} connected hidden={false} />);
+  const container = mount(() => (
+    <TaskPanel projectPath={projectPath} tasks={new Map()} connected hidden={false} />
+  ));
   const title = container.querySelector("input")!;
   const add = button(container, "Add task");
   const submit = () => {

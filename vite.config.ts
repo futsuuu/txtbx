@@ -32,5 +32,10 @@ export default defineConfig({
   },
   run: {
     cache: true,
+    tasks: {
+      // Interactive commands need the caller's environment and must not be replayed.
+      dev: { command: "vp run --no-cache @txtbx/web#dev", cache: false },
+      txtbx: { command: "node apps/cli/src/main.ts", cache: false },
+    },
   },
 });

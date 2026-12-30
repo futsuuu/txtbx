@@ -5,6 +5,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { button, enterValue, findButton, mount } from "../tests/dom.ts";
 import { Source } from "../tests/event-source.ts";
+import { firstProject, projectPath, secondProject } from "../tests/projects.ts";
 import { App } from "./app.tsx";
 
 const day = "2026-12-28T00:00:00.000Z";
@@ -47,6 +48,11 @@ const timeline = (events: Array<unknown>) => ({ events, nextBefore: null, hasMor
 beforeEach(() => {
   Source.connections = [];
   vi.stubGlobal("EventSource", Source);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(Response.json([firstProject]))),
+  );
+  localStorage.clear();
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -54,8 +60,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("keeps prompts literal and updates streamed Markdown without replacing unchanged blocks", () => {
-  const container = mount(() => <App />);
+test("keeps prompts literal and updates streamed Markdown without replacing unchanged blocks", async () => {
+  const container = await mountWorkspace();
   const [root] = Source.connections;
   root.frame("snapshot", "root:1", {
     cursor: cursor(1),
@@ -90,8 +96,8 @@ test("keeps prompts literal and updates streamed Markdown without replacing unch
   expect(container.querySelectorAll(".markdown h2")).toHaveLength(1);
 });
 
-test("renders artifacts embedded in the snapshot timeline and live events", () => {
-  const container = mount(() => <App />);
+test("renders artifacts embedded in the snapshot timeline and live events", async () => {
+  const container = await mountWorkspace();
   const [root] = Source.connections;
   root.frame("snapshot", "root:1", {
     cursor: cursor(1),
@@ -124,9 +130,10 @@ test("lists tasks from the ledger, submits a new title, and upserts live task it
   const created: TaskRecord = { ...stored, id: "new-task", title: "New task", status: "open" };
   const fetch = vi
     .fn<typeof globalThis.fetch>()
-    .mockResolvedValue(Response.json(created, { status: 201 }));
+    .mockResolvedValueOnce(Response.json([firstProject]))
+    .mockResolvedValueOnce(Response.json(created, { status: 201 }));
   vi.stubGlobal("fetch", fetch);
-  const container = mount(() => <App />);
+  const container = await mountWorkspace();
   const [root] = Source.connections;
   root.frame("snapshot", "root:1", {
     cursor: cursor(1),
@@ -145,12 +152,13 @@ test("lists tasks from the ledger, submits a new title, and upserts live task it
   enterValue(field, "  New task  ");
   button(taskSection, "Add task").click();
   await vi.waitFor(() => expect(field.value).toBe(""));
-  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/tasks", {
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenLastCalledWith(`/api${projectPath}/tasks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: expect.any(String),
   });
-  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
     title: "New task",
     requestId: expect.any(String),
   });
@@ -180,8 +188,8 @@ test("lists tasks from the ledger, submits a new title, and upserts live task it
   expect(entries[0]?.textContent).toContain("Delivered");
 });
 
-test("keeps the worker feed mounted through an orchestrator reset and restores orchestrator controls", () => {
-  const container = mount(() => <App />);
+test("keeps the worker feed mounted through an orchestrator reset and restores orchestrator controls", async () => {
+  const container = await mountWorkspace();
   const [root] = Source.connections;
   root.frame("snapshot", "root:1", {
     cursor: cursor(1),
@@ -199,7 +207,7 @@ test("keeps the worker feed mounted through an orchestrator reset and restores o
   flush();
 
   const worker = Source.connections[1];
-  expect(worker.url).toBe("/api/works/worker/events");
+  expect(worker.url).toBe(`/api${projectPath}/works/worker/events`);
   worker.frame("snapshot", "worker:1", {
     workId: "worker",
     cursor: cursor(1, "worker"),
@@ -231,7 +239,7 @@ test("keeps the worker feed mounted through an orchestrator reset and restores o
   expect(findButton(container, "Abort")).toBeUndefined();
   vi.advanceTimersByTime(1000);
   const resumed = Source.connections[2];
-  expect(resumed.url).toBe("/api/events?since=root%3A1");
+  expect(resumed.url).toBe(`/api${projectPath}/events?since=root%3A1`);
   resumed.frame("snapshot", "root:2", {
     cursor: cursor(2),
     reset: true,
@@ -248,9 +256,9 @@ test("keeps the worker feed mounted through an orchestrator reset and restores o
   expect(container.querySelector('[aria-label="Worker timeline"]')).toBe(panel);
   expect(panel.querySelector(".markdown strong")?.textContent).toBe("Worker streaming");
   expect(Source.connections.map(({ url }) => url)).toEqual([
-    "/api/events",
-    "/api/works/worker/events",
-    "/api/events?since=root%3A1",
+    `/api${projectPath}/events`,
+    `/api${projectPath}/works/worker/events`,
+    `/api${projectPath}/events?since=root%3A1`,
   ]);
 
   button(panel, "Back to orchestrator").click();
@@ -261,6 +269,148 @@ test("keeps the worker feed mounted through an orchestrator reset and restores o
     "not_implemented: No executor yet",
   );
 });
+
+test("switches projects without carrying over worker streams, tasks, or a prompt draft", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(Response.json([firstProject, secondProject]))),
+  );
+  const container = await mountWorkspace();
+  const [first] = Source.connections;
+  const task: TaskRecord = {
+    id: "task",
+    title: "First project task",
+    status: "open",
+    createdAt: day,
+    updatedAt: day,
+  };
+  first.frame("snapshot", "root:1", {
+    cursor: cursor(1),
+    reset: false,
+    partial: null,
+    ledger: { ...EMPTY_LEDGER, works: { worker: workRecord }, tasks: { task } },
+    timeline: timeline([
+      { cursor: cursor(1), item: { type: "work", itemId: "worker", record: workRecord } },
+    ]),
+  });
+  flush();
+  expect(container.textContent).toContain(task.title);
+  enterValue(container.querySelector("textarea")!, "First project draft");
+  button(container, "Worker objective").click();
+  flush();
+  const worker = Source.connections[1];
+
+  const picker = container.querySelector("select")!;
+  picker.value = secondProject.id;
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+  expect(first.closed).toBe(true);
+  expect(worker.closed).toBe(true);
+  expect(Source.connections[2]?.url).toBe(`/api/projects/${secondProject.id}/events`);
+  expect(container.querySelector("textarea")?.value).toBe("");
+  expect(container.textContent).not.toContain(task.title);
+  expect(container.querySelector('[aria-label="Worker timeline"]')).toBeNull();
+  await mountWorkspace(4);
+  expect(Source.connections[3]?.url).toBe(`/api/projects/${secondProject.id}/events`);
+});
+
+test("selects projects even when browser storage is unavailable", async () => {
+  const error = new DOMException("Storage is disabled", "SecurityError");
+  const unavailable = () => {
+    throw error;
+  };
+  vi.stubGlobal("localStorage", { getItem: unavailable, setItem: unavailable });
+  const container = await mountWorkspace();
+  expect(container.querySelector("select")?.value).toBe(firstProject.id);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(Source.connections[0]?.url).toBe(`/api${projectPath}/events`);
+});
+
+test("creates and selects a project from an empty registry", async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json(firstProject, { status: 201 }));
+  vi.stubGlobal("fetch", fetch);
+  const container = mount(() => <App />);
+  await vi.waitFor(() => {
+    flush();
+    expect(container.textContent).toContain("No projects");
+  });
+  expect(Source.connections).toHaveLength(0);
+  const [name, root] = container.querySelectorAll("input");
+  enterValue(name, firstProject.name);
+  enterValue(root, firstProject.root);
+  button(container, "Create project").click();
+  await waitForStreams(1);
+  expect(fetch).toHaveBeenLastCalledWith("/api/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: firstProject.name, root: firstProject.root }),
+  });
+  expect(container.querySelector("select")?.value).toBe(firstProject.id);
+  expect(Source.connections[0]?.url).toBe(`/api${projectPath}/events`);
+});
+
+test("refreshes to show externally registered projects without switching the open project", async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json([firstProject]))
+    .mockResolvedValueOnce(Response.json([secondProject, firstProject]));
+  vi.stubGlobal("fetch", fetch);
+  const container = await mountWorkspace();
+  const picker = container.querySelector("select")!;
+  expect(picker.options).toHaveLength(1);
+
+  button(container, "Refresh projects").click();
+  await vi.waitFor(() => {
+    flush();
+    expect([...picker.options].map(({ value }) => value)).toEqual([
+      secondProject.id,
+      firstProject.id,
+    ]);
+  });
+  expect(picker.value).toBe(firstProject.id);
+  expect(Source.connections).toHaveLength(1);
+  expect(Source.connections[0].closed).toBe(false);
+});
+
+test("retries loading projects after an initial failure and enables creation", async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ error: "Daemon unavailable" }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json([]));
+  vi.stubGlobal("fetch", fetch);
+  const container = mount(() => <App />);
+  const [name, root] = container.querySelectorAll("input");
+  enterValue(name, firstProject.name);
+  enterValue(root, firstProject.root);
+  await vi.waitFor(() => {
+    flush();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Daemon unavailable");
+  });
+  expect(button(container, "Create project").disabled).toBe(true);
+
+  button(container, "Refresh projects").click();
+  await vi.waitFor(() => {
+    flush();
+    expect(button(container, "Create project").disabled).toBe(false);
+  });
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+async function mountWorkspace(streamCount = 1) {
+  const container = mount(() => <App />);
+  await waitForStreams(streamCount);
+  return container;
+}
+
+function waitForStreams(count: number) {
+  return vi.waitFor(() => {
+    flush();
+    expect(Source.connections).toHaveLength(count);
+  });
+}
 
 function surfaceItem(id: string, text: string): TimelineItem {
   return {

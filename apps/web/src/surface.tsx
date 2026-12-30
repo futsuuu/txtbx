@@ -12,6 +12,7 @@ import { errorMessage, post } from "./api.ts";
 import { SurfaceAction, surfaceLibrary } from "./surface-library.tsx";
 
 export function Surface(props: {
+  projectPath: string;
   artifact: SurfaceArtifact;
   approvals: ReadonlyMap<string, ApprovalRecord>;
 }) {
@@ -63,7 +64,7 @@ export function Surface(props: {
     if (!request.success) {
       throw new Error("Invalid surface tool arguments");
     }
-    return post("/invoke", CapabilityResultSchema, request.data);
+    return post(`${props.projectPath}/invoke`, CapabilityResultSchema, request.data);
   }
 
   // OpenUI's provider does not distinguish queries from mutations. Only the

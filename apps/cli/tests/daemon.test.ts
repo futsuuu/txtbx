@@ -18,6 +18,7 @@ import {
   ErrorResponseSchema,
   HealthResponseSchema,
   parseWire,
+  ProjectRecordSchema,
   RunStateSchema,
   TextClearSchema,
   TextDeltaSchema,
@@ -51,7 +52,7 @@ describe("txtbx daemon", () => {
   it("serves health and inspection and rejects invalid requests without starting model work", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const { daemon, projectUrl, runtime } = await openDaemon(onTestFinished);
     expect(daemon.loopback).toBe(true);
     expect(new URL(daemon.url).hostname).toBe("127.0.0.1");
     const health = await fetch(`${daemon.url}/health`);
@@ -60,41 +61,41 @@ describe("txtbx daemon", () => {
 
     const surface = await runtime.publishSurface({ format: "other", version: "1", payload: null });
     const before = await runtime.inspect();
-    const snapshot = await fetch(`${daemon.url}/snapshot`);
+    const snapshot = await fetch(`${projectUrl}/snapshot`);
     expect(snapshot.status).toBe(200);
     const inspection = parseWire(TxtbxInspectionSchema, await snapshot.json());
     expect(inspection).toEqual(before);
     expect(inspection.surfaces).toEqual({ [surface.id]: surface });
 
     await expectHttpError(
-      post(daemon.url, "/invoke", { surfaceId: "constructor", tool: "missing" }),
+      post(projectUrl, "/invoke", { surfaceId: "constructor", tool: "missing" }),
       404,
       /unknown surface/,
     );
     await expectHttpError(
-      post(daemon.url, "/invoke", { surfaceId: surface.id, tool: "missing" }),
+      post(projectUrl, "/invoke", { surfaceId: surface.id, tool: "missing" }),
       400,
       /unknown tool/,
     );
     await expectHttpError(
-      post(daemon.url, "/invoke", { surfaceId: surface.id, tool: "x", args: [] }),
+      post(projectUrl, "/invoke", { surfaceId: surface.id, tool: "x", args: [] }),
       400,
       /args object/,
     );
-    await expectHttpError(post(daemon.url, "/run", { prompt: "  " }), 400, /nonempty prompt/);
+    await expectHttpError(post(projectUrl, "/run", { prompt: "  " }), 400, /nonempty prompt/);
     await expectHttpError(
-      post(daemon.url, "/run", { prompt: "Read", requestId: 42 }),
+      post(projectUrl, "/run", { prompt: "Read", requestId: 42 }),
       400,
       /optional string requestId/,
     );
-    await expectHttpError(post(daemon.url, "/run", []), 400, /JSON object/);
+    await expectHttpError(post(projectUrl, "/run", []), 400, /JSON object/);
     await expectHttpError(
-      post(daemon.url, "/invoke", { surfaceId: surface.id, tool: " " }),
+      post(projectUrl, "/invoke", { surfaceId: surface.id, tool: " " }),
       400,
       /requires a surfaceId, tool/,
     );
     await expectHttpError(
-      fetch(`${daemon.url}/invoke`, {
+      fetch(`${projectUrl}/invoke`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: `{"surfaceId":${JSON.stringify(surface.id)},"tool":"x","extra":1e999}`,
@@ -103,7 +104,7 @@ describe("txtbx daemon", () => {
       /JSON object/,
     );
     await expectHttpError(
-      fetch(`${daemon.url}/run`, {
+      fetch(`${projectUrl}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{",
@@ -112,12 +113,12 @@ describe("txtbx daemon", () => {
       /valid JSON/,
     );
     await expectHttpError(
-      post(daemon.url, "/approvals/constructor/approve"),
+      post(projectUrl, "/approvals/constructor/approve"),
       404,
       /unknown approval/,
     );
     for (const path of ["events", "timeline"]) {
-      await expectHttpError(fetch(`${daemon.url}/works/constructor/${path}`), 404, /unknown work/);
+      await expectHttpError(fetch(`${projectUrl}/works/constructor/${path}`), 404, /unknown work/);
     }
     expect(await runtime.inspect()).toEqual(before);
   });
@@ -131,7 +132,7 @@ describe("txtbx daemon", () => {
     const noticeStarted = latch();
     const finishNotice = latch();
     let noticeText = "";
-    const { daemon, runtime, close } = await openDaemon(
+    const { daemon, project, projectUrl, runtime, close } = await openDaemon(
       onTestFinished,
       undefined,
       await openNodeSqliteStorage(database),
@@ -148,21 +149,21 @@ describe("txtbx daemon", () => {
       ]),
     );
     const patch = (id: string, body: object, headers = {}) =>
-      fetch(`${daemon.url}/tasks/${id}`, {
+      fetch(`${projectUrl}/tasks/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify(body),
       });
-    const events = await openEvents(daemon.url, onTestFinished);
+    const events = await openEvents(projectUrl, onTestFinished);
     expect(parseWire(TimelineSnapshotSchema, (await events()).data).ledger.tasks).toEqual({});
-    await expectHttpError(post(daemon.url, "/tasks", { title: " " }), 400, /nonempty title/);
+    await expectHttpError(post(projectUrl, "/tasks", { title: " " }), 400, /nonempty title/);
     await expectHttpError(
-      post(daemon.url, "/tasks", { title: "Invalid ID", requestId: 42 }),
+      post(projectUrl, "/tasks", { title: "Invalid ID", requestId: 42 }),
       400,
       /requestId/,
     );
     await expectHttpError(
-      post(daemon.url, "/tasks", { title: "Not admitted" }, { Origin: "https://other.example" }),
+      post(projectUrl, "/tasks", { title: "Not admitted" }, { Origin: "https://other.example" }),
       403,
       /untrusted write origin/,
     );
@@ -174,7 +175,7 @@ describe("txtbx daemon", () => {
         description: "Initial outline",
         requestId: "deliver-report",
       };
-      const send = () => post(daemon.url, "/tasks", submission);
+      const send = () => post(projectUrl, "/tasks", submission);
       const [creation, retry] = await Promise.all([send(), send()]);
       expect(creation.status).toBe(201);
       expect(retry.status).toBe(201);
@@ -194,7 +195,7 @@ describe("txtbx daemon", () => {
         data: eventWithItem(added),
       });
 
-      const secondResponse = await post(daemon.url, "/tasks", { title: "Follow-up task" });
+      const secondResponse = await post(projectUrl, "/tasks", { title: "Follow-up task" });
       expect(secondResponse.status).toBe(201);
       const second = parseWire(TaskRecordSchema, await secondResponse.json());
       expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
@@ -230,17 +231,19 @@ describe("txtbx daemon", () => {
       );
       expect(reopenedTask).not.toHaveProperty("result");
       expect(reopenedTask.status).toBe("in_progress");
-      expect(await (await fetch(`${daemon.url}/tasks`)).json()).toEqual([reopenedTask, second]);
+      expect(await (await fetch(`${projectUrl}/tasks`)).json()).toEqual([reopenedTask, second]);
       const remote = await runCli(process.execPath, [
         cliPath,
         "tasks",
         "--daemon-url",
         daemon.url,
+        "--project",
+        project.id,
         "--json",
       ]);
       expect(JSON.parse(remote.stdout)).toEqual([reopenedTask, second]);
       const expectedTasks = { [created.id]: reopenedTask, [second.id]: second };
-      const snapshot = await fetch(`${daemon.url}/snapshot`);
+      const snapshot = await fetch(`${projectUrl}/snapshot`);
       expect(parseWire(TxtbxInspectionSchema, await snapshot.json()).ledger.tasks).toEqual(
         expectedTasks,
       );
@@ -271,11 +274,11 @@ describe("txtbx daemon", () => {
         undefined,
         await openNodeSqliteStorage(database),
       );
-      const restartedRetry = await post(restarted.daemon.url, "/tasks", submission);
+      const restartedRetry = await post(restarted.projectUrl, "/tasks", submission);
       expect(restartedRetry.status).toBe(201);
       expect(await restartedRetry.json()).toEqual(reopenedTask);
       expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 0 });
-      const restartedEvents = await openEvents(restarted.daemon.url, onTestFinished);
+      const restartedEvents = await openEvents(restarted.projectUrl, onTestFinished);
       const restartedSnapshot = parseWire(TimelineSnapshotSchema, (await restartedEvents()).data);
       expect(restartedSnapshot.ledger.tasks).toEqual(expectedTasks);
       expect(
@@ -296,7 +299,7 @@ describe("txtbx daemon", () => {
     const database = join(directory, "state.sqlite");
     const runStarted = latch();
     const failRun = latch();
-    const { daemon, runtime, close } = await openDaemon(
+    const { projectUrl, runtime, close } = await openDaemon(
       onTestFinished,
       undefined,
       await openNodeSqliteStorage(database),
@@ -308,12 +311,12 @@ describe("txtbx daemon", () => {
         },
       ]),
     );
-    const firstRun = post(daemon.url, "/run", { prompt: "Run before the notice" });
+    const firstRun = post(projectUrl, "/run", { prompt: "Run before the notice" });
     const submission = { title: "Pending task", requestId: "pending-task" };
     let taskId: string;
     try {
       await runStarted.promise;
-      const creation = await post(daemon.url, "/tasks", submission);
+      const creation = await post(projectUrl, "/tasks", submission);
       expect(creation.status).toBe(201);
       taskId = parseWire(TaskRecordSchema, await creation.json()).id;
       expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
@@ -345,10 +348,10 @@ describe("txtbx daemon", () => {
         fauxAssistantMessage("New prompt handled"),
       ]),
     );
-    const retry = await post(restarted.daemon.url, "/tasks", submission);
+    const retry = await post(restarted.projectUrl, "/tasks", submission);
     expect(parseWire(TaskRecordSchema, await retry.json()).id).toBe(taskId);
     expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 1 });
-    const nextRun = await post(restarted.daemon.url, "/run", { prompt: "Check the pending task" });
+    const nextRun = await post(restarted.projectUrl, "/run", { prompt: "Check the pending task" });
     expect(parseWire(TxtbxRunResultSchema, await nextRun.json())).toMatchObject({
       status: "done",
       answer: "New prompt handled",
@@ -359,7 +362,7 @@ describe("txtbx daemon", () => {
   it("guards every write origin and requires JSON for run and invoke", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(
+    const { projectUrl, runtime } = await openDaemon(
       onTestFinished,
       {
         ...DEFAULT_CAPABILITY_POLICY,
@@ -383,7 +386,7 @@ describe("txtbx daemon", () => {
     });
     const invocation = { surfaceId: surface.id, tool: "change", effect: "mutation" };
     const write = (path: string, body?: object, headers?: Record<string, string>) =>
-      post(daemon.url, path, body, headers);
+      post(projectUrl, path, body, headers);
     for (const [path, body] of [
       ["/run", { prompt: "Blocked" }],
       ["/invoke", invocation],
@@ -400,7 +403,7 @@ describe("txtbx daemon", () => {
       ["/invoke", invocation],
     ] as const) {
       await expectHttpError(
-        fetch(`${daemon.url}${path}`, { method: "POST", body: JSON.stringify(body) }),
+        fetch(`${projectUrl}${path}`, { method: "POST", body: JSON.stringify(body) }),
         415,
         /application\/json/,
       );
@@ -418,7 +421,7 @@ describe("txtbx daemon", () => {
     expect((await runtime.timeline.page())?.events).toHaveLength(1);
     const allowed: Array<Record<string, string>> = [
       {},
-      { Origin: daemon.url, "Sec-Fetch-Site": "same-origin" },
+      { Origin: new URL(projectUrl).origin, "Sec-Fetch-Site": "same-origin" },
     ];
     for (const headers of allowed) {
       expect((await write("/run", { prompt: "Allowed" }, headers)).status).toBe(200);
@@ -435,12 +438,12 @@ describe("txtbx daemon", () => {
   });
 
   it("marks a resumed stream ready after replay and run state", async ({ onTestFinished }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
-    const initial = await openEvents(daemon.url, onTestFinished);
+    const { projectUrl, runtime } = await openDaemon(onTestFinished);
+    const initial = await openEvents(projectUrl, onTestFinished);
     const { id } = await initial();
     initial.abort();
     await runtime.publishSurface({ format: "test", version: "1", payload: null });
-    const resumed = await openEvents(daemon.url, onTestFinished, id);
+    const resumed = await openEvents(projectUrl, onTestFinished, id);
     const replay = await resumed(true);
     expect(replay).toMatchObject({ event: "timeline", data: eventWithItem({ type: "surface" }) });
     expect(await resumed(true)).toEqual({
@@ -461,7 +464,7 @@ describe("txtbx daemon", () => {
     const finish = latch();
     const nextModelTurn = latch();
     onTestFinished(() => finish.resolve());
-    const { daemon } = await openDaemon(
+    const { projectUrl } = await openDaemon(
       onTestFinished,
       undefined,
       undefined,
@@ -476,10 +479,10 @@ describe("txtbx daemon", () => {
         },
       ]),
     );
-    const events = await openEvents(daemon.url, onTestFinished);
+    const events = await openEvents(projectUrl, onTestFinished);
     expect((await events()).event).toBe("snapshot");
     expect(await nextRunState(events)).toEqual({ active: false, queued: 0 });
-    const run = post(daemon.url, "/run", { prompt: "Fail after a tool call" });
+    const run = post(projectUrl, "/run", { prompt: "Fail after a tool call" });
     try {
       await nextModelTurn.promise;
       let frame = await nextDurableEvent(events);
@@ -490,7 +493,7 @@ describe("txtbx daemon", () => {
         frame = await nextDurableEvent(events);
       }
       // A new/resumed stream must get activity even though the last durable item is a message.
-      const resumed = await openEvents(daemon.url, onTestFinished, frame.id);
+      const resumed = await openEvents(projectUrl, onTestFinished, frame.id);
       expect(await nextRunState(resumed)).toEqual({ active: true, queued: 0 });
       finish.resolve();
       expect(parseWire(TxtbxRunResultSchema, await (await run).json()).status).toBe("unanswered");
@@ -504,18 +507,18 @@ describe("txtbx daemon", () => {
   it("coalesces concurrent and later run retries with the same request ID", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(
+    const { projectUrl, runtime } = await openDaemon(
       onTestFinished,
       undefined,
       undefined,
       longResponseModels([fauxAssistantMessage("Only answer")]),
     );
-    const send = () => post(daemon.url, "/run", { prompt: "Run once", requestId: "same-id" });
+    const send = () => post(projectUrl, "/run", { prompt: "Run once", requestId: "same-id" });
     for (const response of [...(await Promise.all([send(), send()])), await send()]) {
       expect(await response.json()).toMatchObject({ status: "done", answer: "Only answer" });
     }
     await expectHttpError(
-      post(daemon.url, "/run", { prompt: "Different after settlement", requestId: "same-id" }),
+      post(projectUrl, "/run", { prompt: "Different after settlement", requestId: "same-id" }),
       409,
       /different prompt/,
     );
@@ -548,8 +551,12 @@ describe("txtbx daemon", () => {
     const history = await original.runtime.timeline.page();
     await original.close();
 
-    const { daemon, runtime } = await openDaemon(onTestFinished, undefined, await openStorage());
-    const send = (text: string) => post(daemon.url, "/run", { prompt: text, requestId });
+    const { projectUrl, runtime } = await openDaemon(
+      onTestFinished,
+      undefined,
+      await openStorage(),
+    );
+    const send = (text: string) => post(projectUrl, "/run", { prompt: text, requestId });
     await expectHttpError(send("Different prompt"), 409, /different prompt/);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const retry = await send(prompt);
@@ -572,7 +579,7 @@ describe("txtbx daemon", () => {
       await openStorage(),
       longResponseModels(),
     );
-    const { daemon, runtime } = original;
+    const { projectUrl, runtime } = original;
     const active = { prompt: "Legacy prompt placed in transcript", requestId: "legacy-active" };
     const queued = { prompt: "Legacy prompt withdrawn from inbox", requestId: "legacy-queued" };
     const adopted = { prompt: "Legacy prompt verified in inbox", requestId: "legacy-adopted" };
@@ -586,19 +593,19 @@ describe("txtbx daemon", () => {
 
     // Verify an inbox-only prompt both rejects a mismatch and permits an exact retry.
     await expectHttpError(
-      post(daemon.url, "/run", { ...adopted, prompt: "Different" }),
+      post(projectUrl, "/run", { ...adopted, prompt: "Different" }),
       409,
       /different prompt/,
     );
     const lookup = vi.spyOn(runtime.harness, "submission");
-    const inFlightRetry = post(daemon.url, "/run", adopted);
+    const inFlightRetry = post(projectUrl, "/run", adopted);
     await expect
       .poll(() => lookup.mock.calls.some(([id]) => id === adoptedSubmission.id))
       .toBe(true);
     lookup.mockRestore();
     expect(await runtime.runState()).toEqual({ active: true, queued: 2 });
 
-    await expectAbort(daemon.url, "aborted");
+    await expectAbort(projectUrl, "aborted");
     for (const submission of [activeSubmission, queuedSubmission, adoptedSubmission]) {
       expect(await submission.wait(BACKGROUND_CONTEXT)).toMatchObject({
         status: "unanswered",
@@ -613,7 +620,7 @@ describe("txtbx daemon", () => {
     await original.close();
 
     const reopened = await openDaemon(onTestFinished, undefined, await openStorage());
-    const send = (body: typeof active) => post(reopened.daemon.url, "/run", body);
+    const send = (body: typeof active) => post(reopened.projectUrl, "/run", body);
     for (const prompt of [queued.prompt, "Different", queued.prompt]) {
       const retry = await send({ ...queued, prompt });
       expect(retry.status).toBe(409);
@@ -635,9 +642,9 @@ describe("txtbx daemon", () => {
   it("aborts while idle without waking Pi or writing timeline items", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
-    await expectAbort(daemon.url, "idle");
-    expect(await fetch(`${daemon.url}/abort`)).toMatchObject({ status: 404 });
+    const { projectUrl, runtime } = await openDaemon(onTestFinished);
+    await expectAbort(projectUrl, "idle");
+    expect(await fetch(`${projectUrl}/abort`)).toMatchObject({ status: 404 });
     expect(await runtime.timeline.page()).toMatchObject({ events: [] });
     expect(runtime.harness.wake().active).toBe(false);
   });
@@ -654,10 +661,10 @@ describe("txtbx daemon", () => {
       await openStorage(),
       longResponseModels(),
     );
-    const { daemon, runtime } = original;
-    const events = await openEvents(daemon.url, onTestFinished);
+    const { projectUrl, runtime } = original;
+    const events = await openEvents(projectUrl, onTestFinished);
     expect((await events()).event).toBe("snapshot");
-    const run = post(daemon.url, "/run", {
+    const run = post(projectUrl, "/run", {
       prompt: "Please abort this turn",
       requestId: "aborted-turn",
     });
@@ -665,16 +672,16 @@ describe("txtbx daemon", () => {
     expect(admitted.data).toMatchObject(eventWithItem({ type: "user.prompt" }));
     const partial = readDelta(await events());
     await expectHttpError(
-      post(daemon.url, "/run", { prompt: "Different while running", requestId: "aborted-turn" }),
+      post(projectUrl, "/run", { prompt: "Different while running", requestId: "aborted-turn" }),
       409,
       /different prompt/,
     );
-    const queued = post(daemon.url, "/run", { prompt: "Do not place this queued prompt" });
+    const queued = post(projectUrl, "/run", { prompt: "Do not place this queued prompt" });
     await expect.poll(async () => (await runtime.inspect()).queuedSubmissions).toBe(2);
-    const resumed = await openEvents(daemon.url, onTestFinished, admitted.id);
+    const resumed = await openEvents(projectUrl, onTestFinished, admitted.id);
     expect(await nextRunState(resumed)).toEqual({ active: true, queued: 1 });
 
-    await expectAbort(daemon.url, "aborted");
+    await expectAbort(projectUrl, "aborted");
     // Withdrawal can publish queued: 0 before the active run finishes aborting.
     let state = await nextRunState(resumed);
     while (state.active) {
@@ -702,7 +709,7 @@ describe("txtbx daemon", () => {
         ended = true;
       }
     }
-    await expectAbort(daemon.url, "idle");
+    await expectAbort(projectUrl, "idle");
     const history = await runtime.timeline.page();
     events.abort();
     await original.close();
@@ -720,19 +727,19 @@ describe("txtbx daemon", () => {
     });
     expect(await reopened.runtime.timeline.page()).toEqual(history);
     await expectHttpError(
-      post(reopened.daemon.url, "/run", {
+      post(reopened.projectUrl, "/run", {
         prompt: "Different after restart",
         requestId: "aborted-turn",
       }),
       409,
       /different prompt/,
     );
-    const duplicate = await post(reopened.daemon.url, "/run", {
+    const duplicate = await post(reopened.projectUrl, "/run", {
       prompt: "Please abort this turn",
       requestId: "aborted-turn",
     });
     expect(await duplicate.json()).toMatchObject({ status: "unanswered", reason: "aborted" });
-    const fresh = await post(reopened.daemon.url, "/run", { prompt: "New prompt after restart" });
+    const fresh = await post(reopened.projectUrl, "/run", { prompt: "New prompt after restart" });
     expect(await fresh.json()).toMatchObject({
       status: "done",
       answer: "Fresh answer after restart",
@@ -742,7 +749,7 @@ describe("txtbx daemon", () => {
   it("cascades abort to a streaming worker, records its failure, and runs again without restarting", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(
+    const { projectUrl, runtime } = await openDaemon(
       onTestFinished,
       undefined,
       undefined,
@@ -755,15 +762,15 @@ describe("txtbx daemon", () => {
         fauxAssistantMessage("Fresh answer in the same daemon"),
       ]),
     );
-    const root = await openEvents(daemon.url, onTestFinished);
+    const root = await openEvents(projectUrl, onTestFinished);
     await root();
-    const run = post(daemon.url, "/run", { prompt: "Delegate and wait" });
+    const run = post(projectUrl, "/run", { prompt: "Delegate and wait" });
     expect((await root()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
     expect((await root()).data).toMatchObject(
       eventWithItem({ type: "work", record: { status: "running" } }),
     );
     const [id] = Object.keys((await runtime.inspect()).ledger.works);
-    const worker = await openEvents(daemon.url, onTestFinished, undefined, `/works/${id}/events`);
+    const worker = await openEvents(projectUrl, onTestFinished, undefined, `/works/${id}/events`);
     const snapshot = await worker();
     assert(
       typeof snapshot.data === "object" && snapshot.data !== null && "partial" in snapshot.data,
@@ -778,7 +785,7 @@ describe("txtbx daemon", () => {
     }
     assert(typeof partial === "object" && partial !== null && "itemId" in partial);
 
-    await expectAbort(daemon.url, "aborted");
+    await expectAbort(projectUrl, "aborted");
     expect(await (await run).json()).toMatchObject({
       status: "unanswered",
       reason: "aborted",
@@ -807,7 +814,7 @@ describe("txtbx daemon", () => {
     worker.abort();
     root.abort();
 
-    const fresh = await post(daemon.url, "/run", { prompt: "New prompt without restart" });
+    const fresh = await post(projectUrl, "/run", { prompt: "New prompt without restart" });
     expect(await fresh.json()).toMatchObject({
       status: "done",
       answer: "Fresh answer in the same daemon",
@@ -817,9 +824,9 @@ describe("txtbx daemon", () => {
   it("uses the stored surface principal and reports a missing executor on approval", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const { projectUrl, runtime } = await openDaemon(onTestFinished);
     const runDemo = () =>
-      post(daemon.url, "/run", {
+      post(projectUrl, "/run", {
         prompt: "Inspect this workspace",
         requestId: "demo",
       });
@@ -834,7 +841,7 @@ describe("txtbx daemon", () => {
     expect(duplicate.status).toBe(200);
     expect(await duplicate.json()).toEqual(result);
     const [surface] = Object.values(result.surfaces);
-    const query = await post(daemon.url, "/invoke", {
+    const query = await post(projectUrl, "/invoke", {
       surfaceId: surface.id,
       tool: "list_works",
     });
@@ -844,7 +851,7 @@ describe("txtbx daemon", () => {
       value: [expect.objectContaining({ status: "completed" })],
     });
 
-    const mutation = await post(daemon.url, "/invoke", {
+    const mutation = await post(projectUrl, "/invoke", {
       surfaceId: surface.id,
       tool: "delegate_worker",
       args: { objective: "Do more work" },
@@ -863,7 +870,7 @@ describe("txtbx daemon", () => {
       surfaceBindingName: "delegate_worker",
       arguments: { objective: "Do more work" },
     });
-    const approval = await post(daemon.url, `/approvals/${pending.id}/approve`);
+    const approval = await post(projectUrl, `/approvals/${pending.id}/approve`);
     expect(approval.status).toBe(200);
     expect(parseWire(ApprovalRecordSchema, await approval.json())).toMatchObject({
       status: "approved",
@@ -898,7 +905,7 @@ describe("txtbx daemon", () => {
   it("uses the exact binding from the artifact index when names are ambiguous", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished, {
+    const { projectUrl, runtime } = await openDaemon(onTestFinished, {
       ...DEFAULT_CAPABILITY_POLICY,
       surfaceMutationCapabilities: ["txtbx.works.list"],
     });
@@ -918,7 +925,7 @@ describe("txtbx daemon", () => {
       };
     }, BACKGROUND_CONTEXT);
     const invoke = async (effect: "query" | "mutation") => {
-      const response = await post(daemon.url, "/invoke", {
+      const response = await post(projectUrl, "/invoke", {
         surfaceId: surface.id,
         tool: "change",
         effect,
@@ -927,7 +934,7 @@ describe("txtbx daemon", () => {
       return parseWire(CapabilityResultSchema, await response.json());
     };
     await expectHttpError(
-      post(daemon.url, "/invoke", { surfaceId: surface.id, tool: "change" }),
+      post(projectUrl, "/invoke", { surfaceId: surface.id, tool: "change" }),
       400,
       /unknown tool/,
     );
@@ -935,7 +942,7 @@ describe("txtbx daemon", () => {
     const mutation = await invoke("mutation");
     assert(mutation.status === "approval_required" && mutation.approvalId !== undefined);
     expect(await invoke("mutation")).toEqual(mutation);
-    const approved = await post(daemon.url, `/approvals/${mutation.approvalId}/approve`);
+    const approved = await post(projectUrl, `/approvals/${mutation.approvalId}/approve`);
     expect(approved.status).toBe(200);
     expect(await approved.json()).toMatchObject({
       status: "approved",
@@ -946,7 +953,7 @@ describe("txtbx daemon", () => {
   it("reads surface queries without adding timeline rows and rejects effect mismatches", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const { projectUrl, runtime } = await openDaemon(onTestFinished);
     const surface = await runtime.publishSurface({
       format: "test",
       version: "1",
@@ -963,7 +970,7 @@ describe("txtbx daemon", () => {
     });
     const history = await runtime.timeline.page();
     const read = (tool: string, passive: boolean) =>
-      post(daemon.url, "/invoke", { surfaceId: surface.id, tool, effect: "query", passive });
+      post(projectUrl, "/invoke", { surfaceId: surface.id, tool, effect: "query", passive });
     expect(await (await read("list", true)).json()).toMatchObject({
       status: "completed",
       value: [],
@@ -980,7 +987,7 @@ describe("txtbx daemon", () => {
   it("reads surfaces separately from the ledger through bound queries", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const { projectUrl, runtime } = await openDaemon(onTestFinished);
     const surface = await runtime.publishSurface({
       format: "test",
       version: "1",
@@ -991,7 +998,7 @@ describe("txtbx daemon", () => {
       ],
     });
     const invoke = async (tool: string) => {
-      const response = await post(daemon.url, "/invoke", { surfaceId: surface.id, tool });
+      const response = await post(projectUrl, "/invoke", { surfaceId: surface.id, tool });
       expect(response.status).toBe(200);
       return parseWire(CapabilityResultSchema, await response.json());
     };
@@ -1033,8 +1040,8 @@ describe("txtbx daemon", () => {
     const args = { a: { x: 1, y: 2 }, b: [3, 4] };
     const reordered = { b: [3, 4], a: { y: 2, x: 1 } };
     const [original, retry] = await Promise.all([
-      invoke(first.daemon.url, args),
-      invoke(first.daemon.url, reordered),
+      invoke(first.projectUrl, args),
+      invoke(first.projectUrl, reordered),
     ]);
     expect(original).toMatchObject({ status: "approval_required", approvalId: expect.any(String) });
     expect(retry).toEqual(original);
@@ -1047,14 +1054,14 @@ describe("txtbx daemon", () => {
     await first.close();
 
     const reopened = await open();
-    const { url } = reopened.daemon;
-    expect(await invoke(url, reordered)).toEqual(original);
+    const { projectUrl } = reopened;
+    expect(await invoke(projectUrl, reordered)).toEqual(original);
     expect(await reopened.runtime.timeline.page()).toEqual(history);
-    expect(await invoke(url, { ...args, b: [4, 3] })).not.toEqual(original);
-    expect(await invoke(url, args, "other")).not.toEqual(original);
+    expect(await invoke(projectUrl, { ...args, b: [4, 3] })).not.toEqual(original);
+    expect(await invoke(projectUrl, args, "other")).not.toEqual(original);
     const [approvalId] = Object.keys((await reopened.runtime.inspect()).ledger.approvals);
-    expect((await post(url, `/approvals/${approvalId}/reject`)).status).toBe(200);
-    expect(await invoke(url, args)).not.toEqual(original);
+    expect((await post(projectUrl, `/approvals/${approvalId}/reject`)).status).toBe(200);
+    expect(await invoke(projectUrl, args)).not.toEqual(original);
     expect(Object.keys((await reopened.runtime.inspect()).ledger.approvals)).toHaveLength(4);
   });
 
@@ -1091,27 +1098,27 @@ describe("txtbx daemon", () => {
       expect(response.status).toBe(200);
       return parseWire(CapabilityResultSchema, await response.json());
     };
-    const original = await invoke(first.daemon.url, '{"n":-0}');
+    const original = await invoke(first.projectUrl, '{"n":-0}');
     expect(original).toMatchObject({ status: "approval_required" });
     const history = await first.runtime.timeline.page();
     await first.close();
 
-    const { daemon, runtime } = await open();
-    expect(await invoke(daemon.url, '{"n":-0}')).toEqual(original);
-    expect(await invoke(daemon.url, '{"n":0e0}')).toEqual(original);
+    const { projectUrl, runtime } = await open();
+    expect(await invoke(projectUrl, '{"n":-0}')).toEqual(original);
+    expect(await invoke(projectUrl, '{"n":0e0}')).toEqual(original);
     expect(await runtime.timeline.page()).toEqual(history);
-    const nested = await invoke(daemon.url, String.raw`{"n":[-0,null,"\u0061"]}`);
+    const nested = await invoke(projectUrl, String.raw`{"n":[-0,null,"\u0061"]}`);
     expect(nested).not.toEqual(original);
-    expect(await invoke(daemon.url, '{"n":[0,null,"a"]}')).toEqual(nested);
-    expect(await invoke(daemon.url, '{"n":[0,"a",null]}')).not.toEqual(nested);
-    expect(await invoke(daemon.url, '{"n":"0"}')).not.toEqual(original);
+    expect(await invoke(projectUrl, '{"n":[0,null,"a"]}')).toEqual(nested);
+    expect(await invoke(projectUrl, '{"n":[0,"a",null]}')).not.toEqual(nested);
+    expect(await invoke(projectUrl, '{"n":"0"}')).not.toEqual(original);
     expect(Object.keys((await runtime.inspect()).ledger.approvals)).toHaveLength(4);
   });
 
   it("streams timeline upserts, executes on approval, and rejects without execution", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished, {
+    const { projectUrl, runtime } = await openDaemon(onTestFinished, {
       ...DEFAULT_CAPABILITY_POLICY,
       surfaceMutationCapabilities: ["txtbx.works.list"],
     });
@@ -1130,7 +1137,7 @@ describe("txtbx daemon", () => {
     });
     const controller = new AbortController();
     onTestFinished(() => controller.abort());
-    const events = await fetch(`${daemon.url}/events`, {
+    const events = await fetch(`${projectUrl}/events`, {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
     });
     expect(events.status).toBe(200);
@@ -1150,7 +1157,7 @@ describe("txtbx daemon", () => {
     expect(firstFrame.data).not.toHaveProperty("surfaces");
     expect(firstFrame.data).not.toHaveProperty("ledger.surfaces");
 
-    const run = post(daemon.url, "/run", { prompt: "Inspect this workspace" });
+    const run = post(projectUrl, "/run", { prompt: "Inspect this workspace" });
     expect(await nextEvent()).toMatchObject({
       event: "timeline",
       data: eventWithItem({ type: "user.prompt", text: "Inspect this workspace" }),
@@ -1178,7 +1185,7 @@ describe("txtbx daemon", () => {
     );
     expect((await run).status).toBe(200);
 
-    const invoke = () => post(daemon.url, "/invoke", { surfaceId: surface.id, tool: "list" });
+    const invoke = () => post(projectUrl, "/invoke", { surfaceId: surface.id, tool: "list" });
     const first = await invoke();
     const [pending] = Object.values((await runtime.inspect()).ledger.approvals);
     expect((await nextEvent()).data).toMatchObject(
@@ -1188,8 +1195,8 @@ describe("txtbx daemon", () => {
       eventWithItem({ type: "invocation.result", result: await first.json() }),
     );
     const [approved, duplicate] = await Promise.all([
-      post(daemon.url, `/approvals/${pending.id}/approve`),
-      post(daemon.url, `/approvals/${pending.id}/approve`),
+      post(projectUrl, `/approvals/${pending.id}/approve`),
+      post(projectUrl, `/approvals/${pending.id}/approve`),
     ]).then((responses) => responses.sort((left, right) => left.status - right.status));
     expect(approved.status).toBe(200);
     expect(duplicate.status).toBe(409);
@@ -1225,7 +1232,7 @@ describe("txtbx daemon", () => {
     expect((await nextEvent()).data).toMatchObject(
       eventWithItem({ type: "invocation.result", result: await second.json() }),
     );
-    const rejected = await post(daemon.url, `/approvals/${rejectedId}/reject`);
+    const rejected = await post(projectUrl, `/approvals/${rejectedId}/reject`);
     expect(rejected.status).toBe(200);
     const rejectedRecord: unknown = await rejected.json();
     expect(rejectedRecord).toMatchObject({ status: "rejected", decidedAt: expect.any(String) });
@@ -1237,11 +1244,11 @@ describe("txtbx daemon", () => {
       eventWithItem({ type: "invocation.result", result: { status: "denied" } }),
     );
     await expectHttpError(
-      post(daemon.url, `/approvals/${rejectedId}/approve`),
+      post(projectUrl, `/approvals/${rejectedId}/approve`),
       409,
       /already resolved/,
     );
-    const snapshot = await fetch(`${daemon.url}/snapshot`);
+    const snapshot = await fetch(`${projectUrl}/snapshot`);
     expect(await snapshot.json()).toMatchObject({
       ledger: { approvals: { [pending.id]: approvedRecord, [rejectedId ?? ""]: rejectedRecord } },
     });
@@ -1251,15 +1258,15 @@ describe("txtbx daemon", () => {
   it("streams worker transcripts and reconciles live text on reconnect", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(
+    const { projectUrl, runtime } = await openDaemon(
       onTestFinished,
       undefined,
       undefined,
       createScriptedDemoModels({ tokensPerSecond: 90 }),
     );
-    const root = await openEvents(daemon.url, onTestFinished);
+    const root = await openEvents(projectUrl, onTestFinished);
     const rootSnapshot = await root();
-    const run = post(daemon.url, "/run", { prompt: "Inspect this workspace" });
+    const run = post(projectUrl, "/run", { prompt: "Inspect this workspace" });
     expect((await root()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
     const started = await root();
     expect(started.data).toMatchObject(
@@ -1267,7 +1274,7 @@ describe("txtbx daemon", () => {
     );
     const [workId] = Object.keys((await runtime.inspect()).ledger.works);
     const path = `/works/${workId}`;
-    const worker = await openEvents(daemon.url, onTestFinished, undefined, `${path}/events`);
+    const worker = await openEvents(projectUrl, onTestFinished, undefined, `${path}/events`);
     const workerSnapshot = await worker();
     expect(workerSnapshot.data).toMatchObject({ workId, partial: null });
 
@@ -1299,15 +1306,15 @@ describe("txtbx daemon", () => {
     expect(firstDelta.delta.length).toBeGreaterThan(0);
     root.abort();
 
-    const joined = await openEvents(daemon.url, onTestFinished);
+    const joined = await openEvents(projectUrl, onTestFinished);
     const joinedSnapshot = await joined();
     expect(parseWire(TimelineSnapshotSchema, joinedSnapshot.data)).toMatchObject({
       partial: { itemId: firstDelta.itemId, text: expect.stringMatching(/^Demo/) },
     });
-    expect(await (await fetch(`${daemon.url}/snapshot`)).json()).toMatchObject({
+    expect(await (await fetch(`${projectUrl}/snapshot`)).json()).toMatchObject({
       partial: { itemId: firstDelta.itemId },
     });
-    const resumed = await openEvents(daemon.url, onTestFinished, surface.id);
+    const resumed = await openEvents(projectUrl, onTestFinished, surface.id);
     const baseline = readDelta(await resumed());
     expect(baseline).toMatchObject({ itemId: firstDelta.itemId, offset: 0 });
     const answer = await nextDurableEvent(resumed);
@@ -1323,7 +1330,7 @@ describe("txtbx daemon", () => {
     joined.abort();
     resumed.abort();
 
-    const late = await openEvents(daemon.url, onTestFinished, undefined, `${path}/events`);
+    const late = await openEvents(projectUrl, onTestFinished, undefined, `${path}/events`);
     const history = await late();
     expect(parseWire(WorkerTimelineSnapshotSchema, history.data)).toEqual(history.data);
     expect(history).toMatchObject({
@@ -1356,7 +1363,7 @@ describe("txtbx daemon", () => {
     });
     late.abort();
     const replay = await openEvents(
-      daemon.url,
+      projectUrl,
       onTestFinished,
       lastWorkerEvent.id,
       `${path}/events`,
@@ -1364,7 +1371,7 @@ describe("txtbx daemon", () => {
     expect(await replay()).toEqual(workerAnswer);
     replay.abort();
     const wrongScope = await openEvents(
-      daemon.url,
+      projectUrl,
       onTestFinished,
       rootSnapshot.id,
       `${path}/events`,
@@ -1373,7 +1380,7 @@ describe("txtbx daemon", () => {
     expect(reset.event).toBe("snapshot");
     expect(parseWire(WorkerTimelineSnapshotSchema, reset.data).reset).toBe(true);
     wrongScope.abort();
-    const page = await fetch(`${daemon.url}${path}/timeline?before=${workerAnswer.id}`);
+    const page = await fetch(`${projectUrl}${path}/timeline?before=${workerAnswer.id}`);
     expect(parseWire(WorkerTimelinePageSchema, await page.json())).toMatchObject({
       hasMore: false,
       events: [
@@ -1382,7 +1389,7 @@ describe("txtbx daemon", () => {
         eventWithItem({ type: "worker.tool.result" }),
       ],
     });
-    const rootPage = await fetch(`${daemon.url}/timeline`);
+    const rootPage = await fetch(`${projectUrl}/timeline`);
     expect(parseWire(TimelinePageSchema, await rootPage.json())).toMatchObject({
       events: [
         eventWithItem({ type: "user.prompt" }),
@@ -1408,7 +1415,7 @@ describe("txtbx daemon", () => {
     let lastId: string;
     try {
       const first = await publish(original.runtime, "first");
-      const initial = await openEvents(original.daemon.url, onTestFinished);
+      const initial = await openEvents(original.projectUrl, onTestFinished);
       const snapshot = await initial();
       lastId = snapshot.id;
       expect(snapshot).toMatchObject({
@@ -1422,12 +1429,12 @@ describe("txtbx daemon", () => {
       await original.close();
     }
 
-    const { daemon, runtime } = await openDaemon(
+    const { projectUrl, runtime } = await openDaemon(
       onTestFinished,
       undefined,
       await openNodeSqliteStorage(database),
     );
-    const resumed = await openEvents(daemon.url, onTestFinished, lastId);
+    const resumed = await openEvents(projectUrl, onTestFinished, lastId);
     const replay = await resumed();
     expect(replay).toMatchObject({
       event: "timeline",
@@ -1441,7 +1448,7 @@ describe("txtbx daemon", () => {
     const live = await publish(runtime, "live");
     const latest = await resumed();
     expect(latest).toMatchObject({ event: "timeline", data: eventWithItem({ itemId: live.id }) });
-    expect(await (await fetch(`${daemon.url}/timeline?before=${latest.id}`)).json()).toMatchObject({
+    expect(await (await fetch(`${projectUrl}/timeline?before=${latest.id}`)).json()).toMatchObject({
       hasMore: false,
       events: [eventWithItem({ artifact: { title: "first" } }), replay.data],
     });
@@ -1449,7 +1456,7 @@ describe("txtbx daemon", () => {
 
     // A header overrides ?since= when both are provided, even if the query is invalid.
     const caughtUp = await openEvents(
-      daemon.url,
+      projectUrl,
       onTestFinished,
       latest.id,
       "/events?since=garbage",
@@ -1467,12 +1474,12 @@ describe("txtbx daemon", () => {
       `${logId}:1`,
       `${logId}:999999`,
     ]) {
-      const reset = await openEvents(daemon.url, onTestFinished, invalid);
+      const reset = await openEvents(projectUrl, onTestFinished, invalid);
       expect(await reset()).toMatchObject({ event: "snapshot", data: { reset: true } });
       reset.abort();
     }
     const malformedQuery = await openEvents(
-      daemon.url,
+      projectUrl,
       onTestFinished,
       undefined,
       `/events?since=${encodeURIComponent(`${lastId}\n`)}`,
@@ -1480,7 +1487,7 @@ describe("txtbx daemon", () => {
     expect(await malformedQuery()).toMatchObject({ event: "snapshot", data: { reset: true } });
     malformedQuery.abort();
     await expectHttpError(
-      fetch(`${daemon.url}/timeline?before=garbage`),
+      fetch(`${projectUrl}/timeline?before=garbage`),
       400,
       /invalid timeline cursor/,
     );
@@ -1489,13 +1496,13 @@ describe("txtbx daemon", () => {
   it("resumes with ?since= and drains multiple batches before sending live text", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime, close } = await openDaemon(
+    const { projectUrl, runtime, close } = await openDaemon(
       onTestFinished,
       undefined,
       undefined,
       longResponseModels(),
     );
-    const initial = await openEvents(daemon.url, onTestFinished);
+    const initial = await openEvents(projectUrl, onTestFinished);
     const empty = await initial();
     expect(empty).toMatchObject({
       event: "snapshot",
@@ -1507,7 +1514,7 @@ describe("txtbx daemon", () => {
     for (let i = 0; i < 55; i += 1) {
       surfaces.push(await publish(runtime, `surface ${i}`));
     }
-    const live = await openEvents(daemon.url, onTestFinished);
+    const live = await openEvents(projectUrl, onTestFinished);
     await live();
     const run = runtime.run("Answer after the replay backlog").catch((error: unknown) => error);
     onTestFinished(async () => {
@@ -1520,7 +1527,7 @@ describe("txtbx daemon", () => {
     live.abort();
 
     const resumed = await openEvents(
-      daemon.url,
+      projectUrl,
       onTestFinished,
       undefined,
       `/events?since=${encodeURIComponent(empty.id)}`,
@@ -1544,7 +1551,7 @@ describe("txtbx daemon", () => {
   it("rechecks the log if an empty read races a new prompt and partial", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime, close } = await openDaemon(
+    const { projectUrl, runtime, close } = await openDaemon(
       onTestFinished,
       undefined,
       undefined,
@@ -1563,7 +1570,7 @@ describe("txtbx daemon", () => {
       release.resolve();
       spy.mockRestore();
     });
-    const events = await openEvents(daemon.url, onTestFinished);
+    const events = await openEvents(projectUrl, onTestFinished);
     expect((await events()).event).toBe("snapshot");
     await empty.promise;
 
@@ -1588,11 +1595,17 @@ describe("txtbx daemon", () => {
     onTestFinished,
   }) => {
     const shutdownGraceMs = 100;
-    const { daemon, runtime } = await openDaemon(onTestFinished, undefined, undefined, undefined, {
-      shutdownGraceMs,
-    });
+    const { daemon, projectUrl, runtime } = await openDaemon(
+      onTestFinished,
+      undefined,
+      undefined,
+      undefined,
+      {
+        shutdownGraceMs,
+      },
+    );
     const { started, release } = await blockInspection(runtime);
-    const request = fetch(`${daemon.url}/snapshot`, { signal: AbortSignal.timeout(2000) }).catch(
+    const request = fetch(`${projectUrl}/snapshot`, { signal: AbortSignal.timeout(2000) }).catch(
       (error: unknown) => error,
     );
     try {
@@ -1612,9 +1625,9 @@ describe("txtbx daemon", () => {
   it("delivers an ordinary response that finishes within the shutdown grace period", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const { daemon, projectUrl, runtime } = await openDaemon(onTestFinished);
     const { started, release, snapshot } = await blockInspection(runtime);
-    const request = fetch(`${daemon.url}/snapshot`, { signal: AbortSignal.timeout(2000) });
+    const request = fetch(`${projectUrl}/snapshot`, { signal: AbortSignal.timeout(2000) });
     await started.promise;
     const closed = daemon.close();
     release.resolve();
@@ -1641,7 +1654,7 @@ describe("txtbx daemon", () => {
   it("closes worker SSE sockets without waiting for an in-flight work lookup", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const { daemon, projectUrl, runtime } = await openDaemon(onTestFinished);
     await runtime.run("Create a worker");
     const [workId] = Object.keys((await runtime.inspect()).ledger.works);
     const log = await runtime.workerTimeline(workId);
@@ -1654,7 +1667,7 @@ describe("txtbx daemon", () => {
       await release.promise;
       return log;
     });
-    const request = fetch(`${daemon.url}/works/${workId}/events`, {
+    const request = fetch(`${projectUrl}/works/${workId}/events`, {
       signal: AbortSignal.timeout(2000),
     }).catch((error: unknown) => error);
     try {
@@ -1673,14 +1686,18 @@ describe("txtbx daemon", () => {
   it("routes CLI run, abort, inspect, and invoke remotely without creating a local database", async ({
     onTestFinished,
   }) => {
-    const { daemon, runtime } = await openDaemon(onTestFinished);
+    const { daemon, project, runtime } = await openDaemon(onTestFinished);
     const directory = await mkdtemp(join(tmpdir(), "txtbx-client-"));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const database = join(directory, "must-not-exist", "state.sqlite");
     const cli = (args: Array<string>, envUrl: string) =>
-      runCli(process.execPath, [cliPath, ...args, "--db", database, "--json"], {
-        env: { ...process.env, TXTBX_DAEMON_URL: envUrl },
-      });
+      runCli(
+        process.execPath,
+        [cliPath, ...args, "--project", project.id, "--db", database, "--json"],
+        {
+          env: { ...process.env, TXTBX_DAEMON_URL: envUrl },
+        },
+      );
     const run = await cli(
       ["run", "--daemon-url", daemon.url, "Inspect this workspace"],
       "http://127.0.0.1:1",
@@ -1728,33 +1745,42 @@ async function openDaemon(
   policy: CapabilityPolicy = DEFAULT_CAPABILITY_POLICY,
   storage: Storage = createMemoryStorage(),
   models = createScriptedDemoModels(),
-  daemonOptions: Parameters<typeof startDaemon>[1] = {},
+  daemonOptions: { shutdownGraceMs?: number } = {},
 ) {
-  const runtime: TxtbxRuntime = await openTxtbxRuntime({
-    storage,
-    models,
-    cwd: process.cwd(),
-    orchestratorModel: DEMO_MODEL,
-    policy,
-    resume: "on_run",
-  });
-  const daemon = await startDaemon(runtime, { port: 0, ...daemonOptions }).catch(
-    async (error: unknown) => {
-      await runtime.close();
-      throw error;
+  const stateDirectory = await mkdtemp(join(tmpdir(), "txtbx-daemon-test-"));
+  let runtime: TxtbxRuntime | undefined;
+  const daemon = await startDaemon({
+    stateDirectory,
+    port: 0,
+    ...daemonOptions,
+    async openRuntime(project) {
+      runtime = await openTxtbxRuntime({
+        storage,
+        models,
+        cwd: project.root,
+        orchestratorModel: DEMO_MODEL,
+        policy,
+        resume: "on_run",
+      });
+      return runtime;
     },
-  );
-  let closing: Promise<void> | undefined;
-  const close = () =>
-    (closing ??= (async () => {
-      try {
-        await daemon.close();
-      } finally {
-        await runtime.close();
-      }
-    })());
-  onFinish(close);
-  return { daemon, runtime, close };
+  });
+  onFinish(async () => {
+    try {
+      await daemon.close();
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+  const response = await post(daemon.url, "/projects", { name: "Test", root: process.cwd() });
+  expect(response.status).toBe(201);
+  const project = parseWire(ProjectRecordSchema, await response.json());
+  const projectUrl = `${daemon.url}/projects/${project.id}`;
+  const inspection = await fetch(`${projectUrl}/snapshot`);
+  expect(inspection.status).toBe(200);
+  await inspection.json();
+  assert(runtime !== undefined);
+  return { daemon, project, projectUrl, runtime, close: daemon.close };
 }
 
 async function blockInspection(runtime: TxtbxRuntime) {

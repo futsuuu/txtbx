@@ -2,6 +2,7 @@ import { EMPTY_LEDGER } from "@txtbx/protocol";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { button, enterValue, findButton, mount } from "../tests/dom.ts";
+import { projectPath } from "../tests/projects.ts";
 import { Composer } from "./composer.tsx";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -21,7 +22,9 @@ test("retries the same submission after losing a run response", async () => {
       }),
     );
   vi.stubGlobal("fetch", fetch);
-  const container = mount(() => <Composer showPrompt connected running={false} />);
+  const container = mount(() => (
+    <Composer projectPath={projectPath} showPrompt connected running={false} />
+  ));
   const prompt = container.querySelector("textarea")!;
   expect(button(container, "Send").disabled).toBe(true);
   enterValue(prompt, "Send **once**");
@@ -29,7 +32,7 @@ test("retries the same submission after losing a run response", async () => {
   container.querySelector("form")!.requestSubmit();
   expect(fetch).toHaveBeenCalledTimes(1);
   const [url, options] = fetch.mock.calls[0];
-  expect(url).toBe("/api/run");
+  expect(url).toBe(`/api${projectPath}/run`);
   expect(JSON.parse(String(options?.body))).toEqual({
     prompt: "Send **once**",
     requestId: expect.any(String),
@@ -50,7 +53,9 @@ test("keeps Abort available during a run started elsewhere, even with the prompt
   const fetch = vi.fn().mockReturnValue(abort.promise);
   vi.stubGlobal("fetch", fetch);
   const [running, setRunning] = createSignal(false);
-  const container = mount(() => <Composer showPrompt={false} connected running={running()} />);
+  const container = mount(() => (
+    <Composer projectPath={projectPath} showPrompt={false} connected running={running()} />
+  ));
   expect(findButton(container, "Abort")).toBeUndefined();
 
   setRunning(true);
@@ -60,7 +65,7 @@ test("keeps Abort available during a run started elsewhere, even with the prompt
   control.click();
   flush();
   expect(control.disabled).toBe(true);
-  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/abort", { method: "POST" });
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(`/api${projectPath}/abort`, { method: "POST" });
   setRunning(false);
   abort.resolve(Response.json({ status: "aborted" }));
   await vi.waitFor(() => expect(findButton(container, "Abort")).toBeUndefined());

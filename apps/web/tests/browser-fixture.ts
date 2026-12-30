@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
 import { EMPTY_LEDGER } from "@txtbx/protocol";
+import { firstProject, projectPath } from "./projects.ts";
 
 const cursor = (seq: number) => ({ logId: "orchestrator", seq });
 const id = (seq: number) => `${cursor(seq).logId}:${seq}`;
@@ -31,7 +32,17 @@ export default async function setup() {
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const { origin, host } = request.headers;
-    if (origin && origin !== `http://${host}` && ["/snapshot", "/events"].includes(url.pathname)) {
+    if (url.pathname === "/projects") {
+      response
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify([firstProject]));
+      return;
+    }
+    if (
+      origin &&
+      origin !== `http://${host}` &&
+      [`${projectPath}/snapshot`, `${projectPath}/events`].includes(url.pathname)
+    ) {
       crossOrigin.push({ path: url.pathname, origin });
       response.end();
       return;
@@ -53,7 +64,7 @@ export default async function setup() {
       }
       return;
     }
-    if (url.pathname === "/abort" && stream) {
+    if (url.pathname === `${projectPath}/abort` && stream) {
       aborts.push({
         method: request.method,
         origin: request.headers.origin,
@@ -67,7 +78,7 @@ export default async function setup() {
       frame(stream, "timeline", message(4, "Skipped row"), 4);
       return;
     }
-    if (url.pathname !== "/events") {
+    if (url.pathname !== `${projectPath}/events`) {
       response.writeHead(404).end();
       return;
     }

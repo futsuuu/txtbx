@@ -6,6 +6,7 @@ import { MarkdownMessage } from "./markdown-message.tsx";
 import { Surface } from "./surface.tsx";
 
 export function RootItem(props: {
+  projectPath: string;
   item: TimelineItem;
   openWork: (workId: string) => void;
   approvals: ReadonlyMap<string, ApprovalRecord>;
@@ -43,9 +44,15 @@ export function RootItem(props: {
         </div>
       );
     case "surface":
-      return <Surface artifact={item.artifact} approvals={props.approvals} />;
+      return (
+        <Surface
+          projectPath={props.projectPath}
+          artifact={item.artifact}
+          approvals={props.approvals}
+        />
+      );
     case "approval":
-      return <Approval record={item.record} />;
+      return <Approval projectPath={props.projectPath} record={item.record} />;
     case "invocation.result":
       return (
         <div>
@@ -57,7 +64,7 @@ export function RootItem(props: {
   }
 }
 
-function Approval(props: { record: ApprovalRecord }) {
+function Approval(props: { projectPath: string; record: ApprovalRecord }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const result = props.record.result;
@@ -71,7 +78,7 @@ function Approval(props: { record: ApprovalRecord }) {
     setError("");
     try {
       await post(
-        `/approvals/${encodeURIComponent(props.record.id)}/${action}`,
+        `${props.projectPath}/approvals/${encodeURIComponent(props.record.id)}/${action}`,
         ApprovalRecordSchema,
       );
       // Keep the buttons disabled until the timeline replaces this pending row.

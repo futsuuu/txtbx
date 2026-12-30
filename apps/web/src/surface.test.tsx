@@ -3,6 +3,7 @@ import type { ApprovalRecord, InvokeRequest, SurfaceArtifact } from "@txtbx/prot
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { button, enterValue, mount } from "../tests/dom.ts";
+import { projectPath } from "../tests/projects.ts";
 import { RootItem } from "./root-item.tsx";
 import { Surface } from "./surface.tsx";
 
@@ -49,7 +50,7 @@ function mockInvoke(mutate: () => Promise<Response>) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit) => {
-      expect(url).toBe("/api/invoke");
+      expect(url).toBe(`/api${projectPath}/invoke`);
       expect(init.method).toBe("POST");
       const request = InvokeRequestSchema.parse(JSON.parse(String(init.body)));
       requests.push(request);
@@ -75,6 +76,7 @@ test("renders Stack recursively, accepts a Text root, and does not render unsupp
   const container = mount(() => (
     <>
       <Surface
+        projectPath={projectPath}
         artifact={{
           ...artifact,
           payload: { program: 'root = Stack([Stack([Text("Nested content")])])' },
@@ -82,10 +84,12 @@ test("renders Stack recursively, accepts a Text root, and does not render unsupp
         approvals={new Map()}
       />
       <Surface
+        projectPath={projectPath}
         artifact={{ ...artifact, payload: { program: 'root = Text("Text root content")' } }}
         approvals={new Map()}
       />
       <Surface
+        projectPath={projectPath}
         artifact={{
           ...artifact,
           version: "future",
@@ -106,7 +110,9 @@ test("keeps reactive queries passive while a user mutation is in flight or await
   const requests = mockInvoke(() => reply.promise);
   const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
   const [approvals, setApprovals] = createSignal<ReadonlyMap<string, ApprovalRecord>>(new Map());
-  const container = mount(() => <Surface artifact={artifact} approvals={approvals()} />);
+  const container = mount(() => (
+    <Surface projectPath={projectPath} artifact={artifact} approvals={approvals()} />
+  ));
   await vi.waitFor(() => expect(container.textContent).toContain("Query loaded"));
   expect(requests).toContainEqual({
     surfaceId: "surface",
@@ -184,7 +190,9 @@ test.each([
   "surfaces a mutation failure without leaving actions disabled: $message",
   async ({ response, code, message }) => {
     const requests = mockInvoke(() => Promise.resolve(Response.json(response, { status: code })));
-    const container = mount(() => <Surface artifact={artifact} approvals={new Map()} />);
+    const container = mount(() => (
+      <Surface projectPath={projectPath} artifact={artifact} approvals={new Map()} />
+    ));
     button(container, "Request change").click();
     await vi.waitFor(() =>
       expect(container.querySelector('[role="alert"]')?.textContent).toBe(message),
@@ -201,6 +209,7 @@ test("disables both approval controls while a rejection is pending", async () =>
   vi.stubGlobal("fetch", fetch);
   const container = mount(() => (
     <RootItem
+      projectPath={projectPath}
       item={{ type: "approval", itemId: pending.id, record: pending }}
       openWork={() => {}}
       approvals={new Map()}
@@ -212,7 +221,7 @@ test("disables both approval controls while a rejection is pending", async () =>
   expect(reject.disabled).toBe(true);
   expect(button(container, "Approve").disabled).toBe(true);
   reject.click();
-  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/approvals/approval/reject", {
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(`/api${projectPath}/approvals/approval/reject`, {
     method: "POST",
   });
   reply.resolve(Response.json(rejected));

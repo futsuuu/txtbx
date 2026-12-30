@@ -16,9 +16,24 @@ runtime spine (conversations, tasks, documents, recovery).
   default.
 - **Execution.** Pi Durable's `ExecutionEnv` is built per conversation from
   its cwd (`NodeExecutionEnv` for now).
-- **Daemon.** One process owns SQLite and serves CLI or UI clients over HTTP.
-  `GET /health` checks liveness and `GET /snapshot` inspects state.
-  `POST /run` submits a prompt and may resume unfinished durable work. An
+- **Daemon.** The daemon serves CLI and UI clients over HTTP and routes each
+  runtime request to the project in its URL. It makes no orchestration or
+  capability decisions.
+
+## Projects and runtime requests
+
+The daemon stores `projects.json` and `projects/<id>.sqlite` under its state
+directory. Registration assigns a UUID and canonicalizes the absolute root
+path, so a symlink to a registered root is not a new project. Each project's
+SQLite holds its own orchestrator, worker conversations, ledger, surface
+artifacts, and timeline logs. The runtime uses the project root as its cwd.
+The daemon opens and caches runtimes on first use. On shutdown it closes the
+SSE streams, bounds the HTTP drain, then closes each opened runtime using Pi's
+normal durable shutdown. Local CLI commands open just their own SQLite file.
+
+Runtime paths below are relative to `/projects/<projectId>`.
+
+- `POST /run` submits a prompt and may resume unfinished durable work. An
   optional `requestId` deduplicates admission for the same exact prompt and
   returns `409` if reused with different text, even after settlement or
   restart. The web composer reuses it when retrying a failed response.
@@ -27,28 +42,34 @@ runtime spine (conversations, tasks, documents, recovery).
   Any retry of that ID returns `409` with code `legacy_prompt_unavailable`,
   without binding the supplied text or admitting a new run. If the original
   text is still in the inbox or transcript, normal retry rules apply.
-  `POST /abort` takes no body. It uses Pi Durable's conversation abort to
+- `POST /abort` takes no body. It uses Pi Durable's conversation abort to
   stop the orchestrator and its owned workers, and withdraw queued prompts.
   It returns `200` with `{"status":"aborted"}` after cancellation settles,
   or `{"status":"idle"}` if nothing was stopped. Cancelled `/run` requests
   return `unanswered` with reason `aborted`; they are not resumed by a new
   prompt or after restart.
-  Timeline delivery uses SSE; commands stay on HTTP. Browser writes must
+- Timeline delivery uses SSE; commands stay on HTTP. Browser writes must
   come from the exact HTTP origin for the request's loopback `Host`
   (`127.0.0.1`, `localhost`, or `[::1]`), preserved through Vite. If sent,
   `Sec-Fetch-Site` must be `same-origin`. The Vite proxy disables CORS for
   reads as well. Origin-less CLI calls still work.
-  `/run`, `/invoke`, and task writes require `Content-Type: application/json`.
-  API task creation admits a follow-up input in the same transaction as the
-  task and its timeline item, and binds the optional client `requestId` to
-  the task in that commit. The input starts an idle orchestrator or queues
-  behind a running one. On run failure, queued inputs are kept but do not
-  advance until a new input arrives. Submit a new `/run` prompt to resume
-  delivery; retrying the task POST with the same ID adds no input.
-  The task row represents the notification in the UI;
-  it is not shown as a human prompt. Aborting can cancel the notification run
-  or withdraw a queued notification without deleting the task. Tool-created
+  Project registration, `/run`, `/invoke`, and task writes require
+  `Content-Type: application/json`.
+- `POST /tasks` accepts `title` and optional `description` and `requestId`,
+  and returns the open task (`201`). It admits a follow-up input in the same
+  transaction as the task and its timeline item, and binds the optional
+  client `requestId` to the task in that commit. The input starts an idle
+  orchestrator or queues behind a running one. A failed run leaves inputs
+  queued until a new one arrives. Submit a new `/run` prompt to resume
+  delivery; retrying the task POST with the same ID returns the current task
+  without adding an input. The task row stands in for the notification in the
+  UI; it is not shown as a human prompt. Aborting can cancel the notification
+  run or withdraw a queued notification without deleting the task. Tool-created
   tasks and task updates do not enqueue inputs.
+- `PATCH /tasks/<taskId>` updates `title`, `description`, `status`, or `result`
+  and returns the task. Status is `open`, `in_progress`, `done`, `blocked`, or
+  `cancelled`. Only `done` tasks may have a result; moving out of `done` clears
+  it.
 
 ## Timeline delivery
 
@@ -124,7 +145,7 @@ work may run in parallel; work that could change the same code should be
 serialized. A worker is a child conversation with the orchestrator extension
 removed. A fail-closed `beforeTool` guard checks each call against the durable
 work and current host policy, and confines `read`/`write`/`edit` paths to the
-txtbx root (including through symlinks). A report that is not valid JSON in the
+project root (including through symlinks). A report that is not valid JSON in the
 required shape becomes `blocked`, not success.
 
 Publishing a surface grants no authority. Surface calls go through the

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { mkdir } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { DEFAULT_CAPABILITY_POLICY, isJsonValue } from "@txtbx/core";
 import type {
   CapabilityPolicy,
+  CreateProjectRequest,
   JsonObject,
   ModelRef,
   TaskRecord,
@@ -26,12 +27,25 @@ import { defaultPiAuthPath, FileCredentialStore, nodeAuthContext } from "./auth.
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, startDaemon } from "./daemon.ts";
 import { createDaemonClient } from "./daemon-client.ts";
 import type { TxtbxClient } from "./daemon-client.ts";
+import { defaultStateDirectory } from "./state-directory.ts";
 
 type Options = {
-  command: "run" | "abort" | "inspect" | "invoke" | "tasks" | "daemon" | "help";
+  command:
+    | "run"
+    | "abort"
+    | "inspect"
+    | "invoke"
+    | "tasks"
+    | "projects"
+    | "project-add"
+    | "daemon"
+    | "help";
   host: string;
   port: number;
   daemonUrl?: string;
+  projectId?: string;
+  projectRegistration?: CreateProjectRequest;
+  stateDirectory: string;
   prompt: string;
   cwd: string;
   databasePath: string;
@@ -68,20 +82,58 @@ async function main(argv: Array<string>): Promise<number> {
     throw new UsageError("invoke requires --surface <id> and --tool <name>");
   }
 
-  const daemonUrl = options.daemonUrl ?? process.env.TXTBX_DAEMON_URL;
-  if (options.command !== "daemon" && daemonUrl !== undefined) {
-    return runClientCommand(options, createDaemonClient(daemonUrl), `daemon=${daemonUrl}`);
-  }
-
-  if (options.command === "abort") {
-    throw new UsageError("abort requires --daemon-url or TXTBX_DAEMON_URL");
-  }
-
   if (options.command === "daemon") {
     return runDaemon(options);
   }
 
-  const runtime = await openRuntime(options);
+  const daemonUrl = options.daemonUrl ?? process.env.TXTBX_DAEMON_URL;
+  if (daemonUrl !== undefined) {
+    const client = createDaemonClient(daemonUrl);
+    if (options.command === "projects") {
+      const projects = await client.listProjects();
+      if (options.json) {
+        printJson(projects);
+      } else {
+        process.stdout.write(
+          projects.length === 0
+            ? "No projects.\n"
+            : projects.map(({ id, name, root }) => `${id}\t${name}\t${root}\n`).join(""),
+        );
+      }
+      return 0;
+    }
+    if (options.projectRegistration !== undefined) {
+      const project = await client.createProject(options.projectRegistration);
+      if (options.json) {
+        printJson(project);
+      } else {
+        process.stdout.write(`${project.id}\t${project.name}\t${project.root}\n`);
+      }
+      return 0;
+    }
+    if (options.projectId === undefined || options.projectId.trim() === "") {
+      throw new UsageError("daemon runtime commands require --project <id>");
+    }
+    return runClientCommand(
+      options,
+      client.forProject(options.projectId),
+      `daemon=${daemonUrl} project=${options.projectId}`,
+    );
+  }
+
+  if (
+    options.command === "abort" ||
+    options.command === "projects" ||
+    options.command === "project-add"
+  ) {
+    const command = options.command === "project-add" ? "project add" : options.command;
+    throw new UsageError(`${command} requires --daemon-url or TXTBX_DAEMON_URL`);
+  }
+  if (options.projectId !== undefined) {
+    throw new UsageError("--project requires --daemon-url or TXTBX_DAEMON_URL");
+  }
+
+  const runtime = await openRuntime(options, options.cwd, options.databasePath);
   try {
     return await runClientCommand(options, localClient(runtime), `db=${options.databasePath}`);
   } finally {
@@ -94,29 +146,19 @@ export function openCliDaemon(argv: Array<string>) {
 }
 
 async function openConfiguredDaemon(options: Options) {
-  const runtime = await openRuntime(options);
-  try {
-    const daemon = await startDaemon(runtime, options);
-    if (!daemon.loopback) {
-      process.stderr.write(
-        "[txtbx] Warning: the daemon API is unauthenticated and bound to a non-loopback address.\n",
-      );
-    }
-    process.stdout.write(`[txtbx] daemon listening at ${daemon.url}\n`);
-    let closing: Promise<void> | undefined;
-    return { close: () => (closing ??= close()) };
-
-    async function close(): Promise<void> {
-      try {
-        await daemon.close();
-      } finally {
-        await runtime.close();
-      }
-    }
-  } catch (error) {
-    await runtime.close();
-    throw error;
+  const daemon = await startDaemon({
+    host: options.host,
+    port: options.port,
+    stateDirectory: options.stateDirectory,
+    openRuntime: (project, databasePath) => openRuntime(options, project.root, databasePath),
+  });
+  if (!daemon.loopback) {
+    process.stderr.write(
+      "[txtbx] Warning: the daemon API is unauthenticated and bound to a non-loopback address.\n",
+    );
   }
+  process.stdout.write(`[txtbx] daemon listening at ${daemon.url}\n`);
+  return daemon;
 }
 
 async function runDaemon(options: Options): Promise<number> {
@@ -249,9 +291,13 @@ function localClient(runtime: TxtbxRuntime): TxtbxClient {
   };
 }
 
-async function openRuntime(options: Options): Promise<TxtbxRuntime> {
-  await mkdir(dirname(options.databasePath), { recursive: true });
-  const storage = await openNodeSqliteStorage(options.databasePath);
+async function openRuntime(
+  options: Options,
+  cwd: string,
+  databasePath: string,
+): Promise<TxtbxRuntime> {
+  await mkdir(dirname(databasePath), { recursive: true });
+  const storage = await openNodeSqliteStorage(databasePath);
   const models = options.fake
     ? createScriptedDemoModels(options.command === "daemon" ? { tokensPerSecond: 140 } : {})
     : builtinModels({
@@ -269,7 +315,7 @@ async function openRuntime(options: Options): Promise<TxtbxRuntime> {
   return openTxtbxRuntime({
     storage,
     models,
-    cwd: options.cwd,
+    cwd,
     orchestratorModel: options.fake ? DEMO_MODEL : options.orchestratorModel,
     workerModel: options.fake ? DEMO_MODEL : options.workerModel,
     ...(options.orchestratorThinkingLevel === undefined
@@ -299,10 +345,16 @@ function parseOptions(argv: Array<string>): Options {
     first === "inspect" ||
     first === "invoke" ||
     first === "tasks" ||
+    first === "projects" ||
     first === "daemon"
   ) {
     command = first;
     args.shift();
+  } else if (first === "project" && args[1] === "add") {
+    command = "project-add";
+    args.splice(0, 2);
+  } else if (first === "project") {
+    throw new UsageError("usage: txtbx project add <name> <root>");
   } else if (first === "help" || first === "--help" || first === "-h") {
     command = "help";
     args.shift();
@@ -313,6 +365,7 @@ function parseOptions(argv: Array<string>): Options {
     command,
     host: DEFAULT_DAEMON_HOST,
     port: DEFAULT_DAEMON_PORT,
+    stateDirectory: defaultStateDirectory(),
     prompt: "",
     cwd,
     databasePath: join(cwd, ".txtbx", "state.sqlite"),
@@ -326,7 +379,7 @@ function parseOptions(argv: Array<string>): Options {
     json: false,
     argumentsJson: "{}",
   };
-  const promptParts: Array<string> = [];
+  const positionals: Array<string> = [];
   let explicitDatabasePath = false;
   let explicitWorkerModel = false;
 
@@ -344,6 +397,15 @@ function parseOptions(argv: Array<string>): Options {
       case "--daemon-url":
         options.daemonUrl = next();
         break;
+      case "--project":
+        options.projectId = next();
+        break;
+      case "--state-dir":
+        if (command !== "daemon") {
+          throw new UsageError("--state-dir is a daemon option");
+        }
+        options.stateDirectory = resolve(next());
+        break;
       case "--host":
         options.host = next();
         if (options.host.trim().length === 0) {
@@ -354,12 +416,18 @@ function parseOptions(argv: Array<string>): Options {
         options.port = parsePort(next());
         break;
       case "--cwd":
+        if (command === "daemon") {
+          throw new UsageError("--cwd is local only; register a project root instead");
+        }
         options.cwd = resolve(next());
         if (!explicitDatabasePath) {
           options.databasePath = join(options.cwd, ".txtbx", "state.sqlite");
         }
         break;
       case "--db":
+        if (command === "daemon") {
+          throw new UsageError("--db is local only; use --state-dir for daemon state");
+        }
         options.databasePath = resolve(next());
         explicitDatabasePath = true;
         break;
@@ -408,17 +476,26 @@ function parseOptions(argv: Array<string>): Options {
         options.command = "help";
         break;
       case "--":
-        promptParts.push(...args.slice(index + 1));
+        positionals.push(...args.slice(index + 1));
         index = args.length;
         break;
       default:
         if (arg.startsWith("--")) {
           throw new UsageError(`unknown option: ${arg}`);
         }
-        promptParts.push(arg);
+        positionals.push(arg);
     }
   }
-  options.prompt = promptParts.join(" ");
+  if (options.command === "project-add") {
+    const [name, root] = positionals;
+    if (positionals.length !== 2 || !name.trim() || !root.trim()) {
+      throw new UsageError("usage: txtbx project add <name> <root>");
+    }
+    // Leave symlinks and '..' for the daemon's filesystem to resolve.
+    const prefix = cwd.endsWith(sep) ? cwd : `${cwd}${sep}`;
+    options.projectRegistration = { name, root: isAbsolute(root) ? root : `${prefix}${root}` };
+  }
+  options.prompt = positionals.join(" ");
   return options;
 }
 
@@ -476,24 +553,28 @@ function helpText(): string {
 
 Usage:
   txtbx run [options] <prompt>
-  txtbx abort --daemon-url <url> [--json]
+  txtbx abort --daemon-url <url> --project <id> [--json]
   txtbx inspect [options]
   txtbx tasks [options]
   txtbx invoke --surface <id> --tool <name> [--args '<json>'] [options]
-  txtbx daemon [--host <addr>] [--port <n>] [options]
+  txtbx projects --daemon-url <url> [--json]
+  txtbx project add <name> <root> --daemon-url <url> [--json]
+  txtbx daemon [--host <addr>] [--port <n>] [--state-dir <dir>] [options]
 
 Options:
-  --daemon-url <url>       Use a daemon for run/abort/inspect/tasks/invoke (or TXTBX_DAEMON_URL)
+  --daemon-url <url>       Use a daemon (or TXTBX_DAEMON_URL)
+  --project <id>           Required for daemon run/abort/inspect/tasks/invoke
+  --state-dir <dir>        Daemon state (or TXTBX_STATE_DIR; default: $XDG_STATE_HOME/txtbx or ~/.local/state/txtbx)
   --host <addr>            Daemon bind address (default: ${DEFAULT_DAEMON_HOST})
   --port <n>               Daemon port (default: ${DEFAULT_DAEMON_PORT})
-  --cwd <dir>              Worker root directory (default: current directory)
-  --db <path>              SQLite state path (default: <cwd>/.txtbx/state.sqlite)
+  --cwd <dir>              Local workspace root (default: current directory)
+  --db <path>              Local SQLite state (default: <cwd>/.txtbx/state.sqlite)
   --model <provider/id>    Orchestrator model (default: openai/gpt-6.2-sol)
   --worker-model <id>      Worker model (default: orchestrator model)
   --thinking <level>       Orchestrator thinking level
   --worker-thinking <lvl>  Worker thinking level
   --auth-file <path>       Pi auth.json path (default: ~/.pi/agent/auth.json)
-  --read-only              Workers may only use read, confined to the txtbx root
+  --read-only              Workers may only use read, confined to the project root
   --fake                   Deterministic scripted demo model; no credentials/network
   --json                   Print JSON
   --request-id <id>        Deduplicate a run submission

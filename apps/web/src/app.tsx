@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Composer } from "./composer.tsx";
 import { FeedControls, PartialMessage } from "./feed-controls.tsx";
+import { ProjectPicker } from "./project-picker.tsx";
 import { RootItem } from "./root-item.tsx";
 import { TaskPanel } from "./task-panel.tsx";
 import { isRunning } from "./timeline-state.ts";
@@ -8,7 +9,21 @@ import { rootSchemas, useTimeline } from "./timeline-stream.ts";
 import { WorkerPanel } from "./worker-panel.tsx";
 
 export function App() {
-  const feed = useTimeline("", rootSchemas);
+  const [projectId, selectProject] = createSignal<string>();
+  return (
+    <main>
+      <h1>txtbx</h1>
+      <ProjectPicker selectProject={selectProject} />
+      <Show when={projectId()} keyed>
+        {(id) => <ProjectWorkspace projectPath={`/projects/${encodeURIComponent(id)}`} />}
+      </Show>
+    </main>
+  );
+}
+
+function ProjectWorkspace(props: { projectPath: string }) {
+  const projectPath = props.projectPath;
+  const feed = useTimeline(projectPath, rootSchemas);
   const running = createMemo(() => isRunning(feed.state().runState));
   const tasks = createMemo(() => feed.state().tasks);
   const [selectedWorkId, selectWork] = createSignal<string>();
@@ -18,9 +33,9 @@ export function App() {
   });
 
   return (
-    <main>
-      <h1>txtbx</h1>
+    <>
       <TaskPanel
+        projectPath={projectPath}
         tasks={tasks()}
         connected={feed.connected()}
         hidden={selectedWorkId() !== undefined}
@@ -31,7 +46,12 @@ export function App() {
           <For each={feed.items()} keyed>
             {(item) => (
               <li>
-                <RootItem item={item} openWork={selectWork} approvals={feed.state().approvals} />
+                <RootItem
+                  projectPath={projectPath}
+                  item={item}
+                  openWork={selectWork}
+                  approvals={feed.state().approvals}
+                />
               </li>
             )}
           </For>
@@ -41,6 +61,7 @@ export function App() {
       <Show when={selectedWorkId()} keyed>
         {(workId) => (
           <WorkerPanel
+            projectPath={projectPath}
             workId={workId}
             workRecord={workRecord()}
             close={() => selectWork(undefined)}
@@ -48,10 +69,11 @@ export function App() {
         )}
       </Show>
       <Composer
+        projectPath={projectPath}
         showPrompt={selectedWorkId() === undefined}
         connected={feed.connected() && feed.state().runState !== null}
         running={running()}
       />
-    </main>
+    </>
   );
 }

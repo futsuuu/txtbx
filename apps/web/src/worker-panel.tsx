@@ -4,7 +4,12 @@ import { FeedControls, PartialMessage } from "./feed-controls.tsx";
 import { MarkdownMessage } from "./markdown-message.tsx";
 import { useTimeline, workerSchemas } from "./timeline-stream.ts";
 
-export function WorkerPanel(props: { workId: string; workRecord?: WorkRecord; close: () => void }) {
+export function WorkerPanel(props: {
+  projectPath: string;
+  workId: string;
+  workRecord?: WorkRecord;
+  close: () => void;
+}) {
   return (
     <section aria-label="Worker timeline">
       <button type="button" onClick={props.close}>
@@ -16,14 +21,14 @@ export function WorkerPanel(props: { workId: string; workRecord?: WorkRecord; cl
         when={props.workRecord?.workerConversationId}
         fallback={<p>Worker timeline not available yet.</p>}
       >
-        <WorkerFeed workId={props.workId} />
+        <WorkerFeed path={`${props.projectPath}/works/${encodeURIComponent(props.workId)}`} />
       </Show>
     </section>
   );
 }
 
-function WorkerFeed(props: { workId: string }) {
-  const feed = useTimeline(`/works/${encodeURIComponent(props.workId)}`, workerSchemas);
+function WorkerFeed(props: { path: string }) {
+  const feed = useTimeline(props.path, workerSchemas);
   return (
     <>
       <FeedControls feed={feed} />

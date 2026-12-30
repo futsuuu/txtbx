@@ -2,7 +2,12 @@ import { TxtbxAbortResultSchema, TxtbxRunResultSchema } from "@txtbx/protocol";
 import { createSignal, Show } from "solid-js";
 import { errorMessage, post } from "./api.ts";
 
-export function Composer(props: { showPrompt: boolean; connected: boolean; running: boolean }) {
+export function Composer(props: {
+  projectPath: string;
+  showPrompt: boolean;
+  connected: boolean;
+  running: boolean;
+}) {
   const [draft, setDraft] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [retry, setRetry] = createSignal<{ prompt: string; requestId: string }>();
@@ -23,7 +28,7 @@ export function Composer(props: { showPrompt: boolean; connected: boolean; runni
     setError("");
     try {
       // The daemon waits for settlement. Only SSE supplies the visible answer.
-      const result = await post("/run", TxtbxRunResultSchema, submission);
+      const result = await post(`${props.projectPath}/run`, TxtbxRunResultSchema, submission);
       setRetry(undefined);
       setDraft("");
       if (result.status === "unanswered" && result.reason !== "aborted") {
@@ -45,7 +50,7 @@ export function Composer(props: { showPrompt: boolean; connected: boolean; runni
     setAborting(true);
     setAbortError("");
     try {
-      await post("/abort", TxtbxAbortResultSchema);
+      await post(`${props.projectPath}/abort`, TxtbxAbortResultSchema);
     } catch (error_) {
       setAbortError(errorMessage(error_));
     } finally {
