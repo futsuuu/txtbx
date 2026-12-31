@@ -53,38 +53,34 @@ Runtime paths below are relative to `/projects/<projectId>`.
   (`127.0.0.1`, `localhost`, or `[::1]`), preserved through Vite. If sent,
   `Sec-Fetch-Site` must be `same-origin`. The Vite proxy disables CORS for
   reads as well. Origin-less CLI calls still work.
-  Project registration, `/run`, `/invoke`, and task writes require
+  Project registration, `/run`, `/invoke`, and `/requests` writes require
   `Content-Type: application/json`.
-- `POST /tasks` accepts `title` and optional `description` and `requestId`,
-  and returns the open task (`201`). It admits a follow-up input in the same
-  transaction as the task and its timeline item, and binds the optional
-  client `requestId` to the task in that commit. The input starts an idle
-  orchestrator or queues behind a running one. A failed run leaves inputs
-  queued until a new one arrives. Submit a new `/run` prompt to resume
-  delivery; retrying the task POST with the same ID returns the current task
-  without adding an input. The task row stands in for the notification in the
-  UI; it is not shown as a human prompt. Aborting can cancel the notification
-  run or withdraw a queued notification without deleting the task. Tool-created
-  tasks and task updates do not enqueue inputs.
-- `PATCH /tasks/<taskId>` updates `title`, `description`, `status`, or `result`
-  and returns the task. Status is `open`, `in_progress`, `done`, `blocked`, or
-  `cancelled`. Only `done` tasks may have a result; moving out of `done` clears
-  it.
+- Request creation commits the record, timeline item, creation key (if any),
+  and an ID-only orchestrator notice together. The notice starts an idle
+  orchestrator or queues as a follow-up, without waiting for the model. A
+  worker admits the notice in its tool transaction without waiting for the
+  delegate's turn to end. The request row stands in for the notice in the UI.
+  A failed run leaves pending notices queued until new input arrives; an
+  abort can withdraw a notice without deleting the request.
 
 ## Timeline delivery
 
-The ledger holds task, work, and approval records. A task describes a result
-without storing a work list. A work record may reference a task via `work.taskId`,
-or it may stand alone. Surfaces can bind the read-only `txtbx.tasks.list` and
-`txtbx.works.list` capabilities. Immutable surfaces are stored by ID in a
+The ledger holds request, task, work, and approval records. A request captures
+an outside ask, not a conversation or work history. Its title and description
+are immutable. Tasks are non-nested implementation units and store the links
+(`requestIds`); neither requests nor tasks store a reverse list. Acceptance
+requires a linked task, and completion is derived from all linked tasks being
+`done`, not stored as a request status. Work is one delegation, optionally
+linked to a task via `work.taskId`. Surfaces can bind the read-only
+`txtbx.tasks.list` and `txtbx.works.list` capabilities. Immutable surfaces are stored by ID in a
 separate Pi Durable document, which `POST /invoke` uses to resolve bindings.
 `/snapshot` and `/run` return that index as top-level `surfaces`. SSE embeds
 artifacts in timeline items instead, including on initial load and backfill.
 `txtbx.ledger.read` does not return surfaces; use `txtbx.surfaces.list` to list them.
 
 An append-only UI timeline projects root prompts and orchestrator text from
-durable messages. Task, work, and approval entries commit with ledger changes;
-surface entries commit with artifact publication.
+durable messages. Request, task, work, and approval entries commit with
+ledger changes; surface entries commit with artifact publication.
 Invocation entries record outcomes without query payloads.
 Renderer reads can still run on historical surfaces. A `/invoke` caller can
 mark a read `passive: true` to omit its invocation row; this only applies to
@@ -117,8 +113,8 @@ and worker partials are removed via `text.clear`.
   no SSE ID; it is sent on every connection and when it changes. It is
   independent of display history and drives Abort visibility in both panels.
   Worker drill-down uses work metadata from the ledger and live
-  upserts, not from the currently visible timeline window. The task list uses
-  the same snapshot and live upsert pattern.
+  upserts, not from the currently visible timeline window. Request and task
+  lists use the same snapshot and live upsert pattern.
 - The snapshot's `timeline` and `GET /timeline?before=<cursor>` return
   `{ events, hasMore, nextBefore }`. Pages are oldest-first within each page,
   exclude `before`, and prefer to start at a prompt. A turn longer than the
@@ -138,15 +134,18 @@ and worker partials are removed via `text.clear`.
 
 ## Roles
 
-The orchestrator manages tasks with `create_task`, `update_task`, and
-`list_tasks`, and checks delegated work with `list_works`. It assigns work with
+Only the orchestrator changes request decisions (`list_requests` and
+`update_request`) and manages tasks (`create_task`, `update_task`, and
+`list_tasks`). It checks delegated work with `list_works` and assigns work with
 `delegate_worker` and can publish artifacts with `publish_surface`. Independent
 work may run in parallel; work that could change the same code should be
 serialized. A worker is a child conversation with the orchestrator extension
 removed. A fail-closed `beforeTool` guard checks each call against the durable
 work and current host policy, and confines `read`/`write`/`edit` paths to the
-project root (including through symlinks). A report that is not valid JSON in the
-required shape becomes `blocked`, not success.
+project root (including through symlinks). Workers can file requests with
+`create_request` independently of their coding grants, but cannot list or update
+them. A report that is not valid JSON in the required shape becomes `blocked`,
+not success.
 
 Publishing a surface grants no authority. Surface calls go through the
 gateway: translation, policy decision, then an allowlisted executor or a

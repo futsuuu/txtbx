@@ -30,6 +30,7 @@ project_id='paste-the-id-from-the-project-list'
 vp run txtbx -- run --project "$project_id" "Inspect this workspace"
 vp run txtbx -- inspect --project "$project_id"
 vp run txtbx -- tasks --project "$project_id"
+vp run txtbx -- requests --project "$project_id"
 # watch the timeline and live text (Ctrl-C to disconnect)
 curl -N "$TXTBX_DAEMON_URL/projects/$project_id/events"
 unset TXTBX_DAEMON_URL
@@ -42,7 +43,8 @@ vp run txtbx -- inspect --cwd "$PWD"
 
 Vite starts and stops a daemon on port 7337 and proxies `/api` to it.
 Dev state defaults to `$XDG_STATE_HOME/txtbx-dev` (or `~/.local/state/txtbx-dev`).
-Register and select a project to use its timeline, tasks, and composer.
+Register and select a project to use its timeline and composer. Submit an
+issue or feature for triage with **Add request**; the task list is read-only.
 Use **Refresh projects** to pick up registrations made elsewhere. CLI
 `project add` sends absolute roots unchanged and prefixes relative roots
 with the client's current directory; the daemon resolves symlinks and `..`.
@@ -59,11 +61,11 @@ The daemon's model, thinking, read-only, fake, and auth settings apply to
 all its projects. Both model roles default to `openai/gpt-6.2-sol` and use
 `~/.pi/agent/auth.json` by default (override with `--auth-file` or
 `TXTBX_PI_AUTH_FILE`). `--model` and `--worker-model` take `provider/modelId`.
-`--read-only` restricts workers to `read` within the project root; it is not
-a sandbox.
+`--read-only` restricts worker coding tools to `read` within the project root;
+it is not a sandbox.
 
-Without a daemon URL, `run`, `inspect`, `tasks`, and `invoke` still use an
-implicit local project. `--cwd` defaults to the current directory and `--db`
+Without a daemon URL, `run`, `inspect`, `tasks`, `requests`, and `invoke` use
+an implicit local project. `--cwd` defaults to the current directory and `--db`
 to `<cwd>/.txtbx/state.sqlite`. With a daemon URL (`--daemon-url` or
 `TXTBX_DAEMON_URL`), those commands and `abort` require `--project <id>`.
 `inspect` does not resume pending work.
@@ -100,13 +102,16 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
 All runtime routes are relative to `/projects/<projectId>`. Unknown projects
 return `404`; there are no unprefixed runtime routes.
 
-| Method | Routes                                                                                                     |
-| ------ | ---------------------------------------------------------------------------------------------------------- |
-| GET    | `/snapshot`, `/tasks`, `/events`, `/timeline`, `/works/<workId>/events`, `/works/<workId>/timeline`        |
-| POST   | `/run`, `/abort`, `/tasks`, `/invoke`, `/approvals/<approvalId>/approve`, `/approvals/<approvalId>/reject` |
-| PATCH  | `/tasks/<taskId>`                                                                                          |
+| Method | Routes                                                                                                           |
+| ------ | ---------------------------------------------------------------------------------------------------------------- |
+| GET    | `/snapshot`, `/requests`, `/tasks`, `/events`, `/timeline`, `/works/<workId>/events`, `/works/<workId>/timeline` |
+| POST   | `/run`, `/abort`, `/requests`, `/invoke`, `/approvals/<approvalId>/approve`, `/approvals/<approvalId>/reject`    |
 
-See [architecture](docs/architecture.md) for request and streaming behavior.
+`POST /requests` accepts a nonblank `title` and optional `description` and
+`requestId` (an idempotency key). It returns the request record with `201`;
+retrying the same key returns the current record without creating another.
+
+See [architecture](docs/architecture.md) for admission and streaming behavior.
 
 ## Packages
 
