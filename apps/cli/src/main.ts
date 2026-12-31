@@ -9,7 +9,6 @@ import type {
   CreateProjectRequest,
   JsonObject,
   ModelRef,
-  TaskRecord,
   ThinkingLevel,
 } from "@txtbx/protocol";
 import {
@@ -36,6 +35,7 @@ type Options = {
     | "inspect"
     | "invoke"
     | "tasks"
+    | "requests"
     | "projects"
     | "project-add"
     | "daemon"
@@ -222,12 +222,15 @@ async function runClientCommand(
     return 0;
   }
 
-  if (options.command === "tasks") {
-    const tasks = await client.listTasks();
+  if (options.command === "tasks" || options.command === "requests") {
+    const records =
+      options.command === "tasks" ? await client.listTasks() : await client.listRequests();
     if (options.json) {
-      printJson(tasks);
+      printJson(records);
     } else {
-      process.stdout.write(tasks.length === 0 ? "No tasks.\n" : formatTasks(tasks));
+      process.stdout.write(
+        records.length === 0 ? `No ${options.command}.\n` : formatRecords(records),
+      );
     }
     return 0;
   }
@@ -243,6 +246,7 @@ async function runClientCommand(
           `cwd: ${inspection.cwd}`,
           `orchestrator: ${formatModel(inspection.orchestratorModel)}`,
           `worker (invocation default): ${formatModel(inspection.workerModel)}`,
+          `requests: ${Object.keys(inspection.ledger.requests).length}`,
           `tasks: ${Object.keys(inspection.ledger.tasks).length}`,
           `works: ${Object.keys(inspection.ledger.works).length}`,
           `surfaces: ${Object.keys(inspection.surfaces).length}`,
@@ -252,7 +256,7 @@ async function runClientCommand(
           "",
         ].join("\n"),
       );
-      process.stdout.write(formatTasks(Object.values(inspection.ledger.tasks)));
+      process.stdout.write(formatRecords(Object.values(inspection.ledger.tasks)));
     }
     return 0;
   }
@@ -272,6 +276,7 @@ function localClient(runtime: TxtbxRuntime): TxtbxClient {
     abort: () => runtime.abort(),
     inspect: () => runtime.inspect(),
     listTasks: () => runtime.listTasks(),
+    listRequests: () => runtime.listRequests(),
     async invoke(surfaceId, toolName, args) {
       const inspection = await runtime.inspect();
       const artifact = Object.hasOwn(inspection.surfaces, surfaceId)
@@ -345,6 +350,7 @@ function parseOptions(argv: Array<string>): Options {
     first === "inspect" ||
     first === "invoke" ||
     first === "tasks" ||
+    first === "requests" ||
     first === "projects" ||
     first === "daemon"
   ) {
@@ -536,8 +542,10 @@ function parseJsonObject(value: string): JsonObject {
   return parsed;
 }
 
-function formatTasks(tasks: ReadonlyArray<TaskRecord>): string {
-  return tasks.map(({ id, title, status }) => `- ${id}: ${title} (${status})\n`).join("");
+function formatRecords(
+  records: ReadonlyArray<{ id: string; title: string; status: string }>,
+): string {
+  return records.map(({ id, title, status }) => `- ${id}: ${title} (${status})\n`).join("");
 }
 
 function formatModel(model: ModelRef): string {
@@ -556,6 +564,7 @@ Usage:
   txtbx abort --daemon-url <url> --project <id> [--json]
   txtbx inspect [options]
   txtbx tasks [options]
+  txtbx requests [options]
   txtbx invoke --surface <id> --tool <name> [--args '<json>'] [options]
   txtbx projects --daemon-url <url> [--json]
   txtbx project add <name> <root> --daemon-url <url> [--json]
@@ -563,7 +572,7 @@ Usage:
 
 Options:
   --daemon-url <url>       Use a daemon (or TXTBX_DAEMON_URL)
-  --project <id>           Required for daemon run/abort/inspect/tasks/invoke
+  --project <id>           Required for daemon run/abort/inspect/tasks/requests/invoke
   --state-dir <dir>        Daemon state (or TXTBX_STATE_DIR; default: $XDG_STATE_HOME/txtbx or ~/.local/state/txtbx)
   --host <addr>            Daemon bind address (default: ${DEFAULT_DAEMON_HOST})
   --port <n>               Daemon port (default: ${DEFAULT_DAEMON_PORT})
@@ -574,7 +583,7 @@ Options:
   --thinking <level>       Orchestrator thinking level
   --worker-thinking <lvl>  Worker thinking level
   --auth-file <path>       Pi auth.json path (default: ~/.pi/agent/auth.json)
-  --read-only              Workers may only use read, confined to the project root
+  --read-only              Restrict worker coding tools to read inside the project root
   --fake                   Deterministic scripted demo model; no credentials/network
   --json                   Print JSON
   --request-id <id>        Deduplicate a run submission

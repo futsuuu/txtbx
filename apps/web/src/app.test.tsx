@@ -1,5 +1,11 @@
 import { EMPTY_LEDGER } from "@txtbx/protocol";
-import type { ApprovalRecord, TaskRecord, TimelineItem, WorkRecord } from "@txtbx/protocol";
+import type {
+  ApprovalRecord,
+  RequestRecord,
+  TaskRecord,
+  TimelineItem,
+  WorkRecord,
+} from "@txtbx/protocol";
 import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -119,15 +125,15 @@ test("renders artifacts embedded in the snapshot timeline and live events", asyn
   );
 });
 
-test("lists tasks from the ledger, submits a new title, and upserts live task items", async () => {
-  const stored: TaskRecord = {
-    id: "stored-task",
-    title: "Stored task",
-    status: "blocked",
+test("lists requests from the ledger, submits a request, and upserts live triage decisions", async () => {
+  const stored: RequestRecord = {
+    id: "stored-request",
+    title: "Stored request",
+    status: "open",
     createdAt: day,
     updatedAt: day,
   };
-  const created: TaskRecord = { ...stored, id: "new-task", title: "New task", status: "open" };
+  const created: RequestRecord = { ...stored, id: "new-request", title: "New request" };
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json([firstProject]))
@@ -140,52 +146,109 @@ test("lists tasks from the ledger, submits a new title, and upserts live task it
     reset: false,
     partial: null,
     timeline: timeline([]),
-    ledger: { ...EMPTY_LEDGER, tasks: { [stored.id]: stored } },
+    ledger: { ...EMPTY_LEDGER, requests: { [stored.id]: stored } },
   });
-  root.frame("run.state", "", { active: false, queued: 0 });
+  root.frame("run.state", "", { active: true, queued: 0 });
   root.frame("ready", "", cursor(1));
   flush();
-  const taskSection = container.querySelector('[aria-labelledby="tasks-heading"]')!;
-  const field = taskSection.querySelector("input")!;
-  expect(taskSection.querySelector("li")?.textContent).toBe("Stored task — blocked");
-  expect(button(taskSection, "Add task").disabled).toBe(true);
-  enterValue(field, "  New task  ");
-  button(taskSection, "Add task").click();
-  await vi.waitFor(() => expect(field.value).toBe(""));
+  const section = container.querySelector('[aria-labelledby="requests-heading"]')!;
+  const title = section.querySelector("input")!;
+  const description = section.querySelector("textarea")!;
+  expect(section.querySelector("li")?.textContent).toBe("Stored request — open");
+  expect(button(section, "Add request").disabled).toBe(true);
+  enterValue(title, "  New request  ");
+  enterValue(description, "Missing export button");
+  button(section, "Add request").click();
+  await vi.waitFor(() => expect(title.value).toBe(""));
+  expect(description.value).toBe("");
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(fetch).toHaveBeenLastCalledWith(`/api${projectPath}/tasks`, {
+  expect(fetch).toHaveBeenLastCalledWith(`/api${projectPath}/requests`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: expect.any(String),
   });
   expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
-    title: "New task",
+    title: "New request",
+    description: "Missing export button",
     requestId: expect.any(String),
   });
+  expect(section.querySelectorAll("li")).toHaveLength(1);
+  root.frame("timeline", "root:2", {
+    cursor: cursor(2),
+    item: { type: "request", itemId: created.id, record: created },
+  });
+  flush();
+  expect(section.querySelector("li:last-child")?.textContent).toBe("New request — open");
+  root.frame("timeline", "root:3", {
+    cursor: cursor(3),
+    item: {
+      type: "request",
+      itemId: created.id,
+      record: { ...created, status: "declined", statusReason: "Already supported" },
+    },
+  });
+  flush();
+  expect(section.querySelector("li:last-child")?.textContent).toContain("New request — declined");
+  expect(section.querySelector("li:last-child")?.textContent).toContain("Already supported");
+  const entries = container.querySelectorAll(".timeline li");
+  expect(entries).toHaveLength(1);
+  expect(entries[0]?.textContent).toContain("Request: New request — declined");
+});
+
+test("lists read-only tasks and shows completion only after all linked tasks are done", async () => {
+  const container = await mountWorkspace();
+  const [root] = Source.connections;
+  const request: RequestRecord = {
+    id: "request",
+    title: "Export files",
+    status: "accepted",
+    createdAt: day,
+    updatedAt: day,
+  };
+  const first: TaskRecord = {
+    id: "first",
+    title: "Write the export",
+    status: "open",
+    requestIds: [request.id],
+    createdAt: day,
+    updatedAt: day,
+  };
+  const second: TaskRecord = { ...first, id: "second", title: "Show the export" };
+  const unrelated: TaskRecord = { ...first, id: "unrelated", title: "Other work", requestIds: [] };
+  root.frame("snapshot", "root:1", {
+    cursor: cursor(1),
+    reset: false,
+    partial: null,
+    timeline: timeline([]),
+    ledger: { ...EMPTY_LEDGER, requests: { request }, tasks: { first, second, unrelated } },
+  });
+  flush();
+  const requestSection = container.querySelector('[aria-labelledby="requests-heading"]')!;
+  const taskSection = container.querySelector('[aria-labelledby="tasks-heading"]')!;
+  expect(taskSection.querySelector("form")).toBeNull();
+  expect(taskSection.querySelector("li")?.textContent).toBe("Write the export — open");
 
   root.frame("timeline", "root:2", {
     cursor: cursor(2),
-    item: { type: "task", itemId: created.id, record: created },
+    item: { type: "task", itemId: first.id, record: { ...first, status: "done" } },
   });
   flush();
-  expect(taskSection.querySelector("li:last-child")?.textContent).toBe("New task — open");
+  expect(taskSection.querySelector("li")?.textContent).toBe("Write the export — done");
+  expect(requestSection.querySelector("li")?.textContent).toBe("Export files — accepted");
+
   root.frame("timeline", "root:3", {
     cursor: cursor(3),
     item: {
       type: "task",
-      itemId: created.id,
-      record: { ...created, status: "done", result: "Delivered" },
+      itemId: second.id,
+      record: { ...second, status: "done", result: "Delivered" },
     },
   });
   flush();
-  expect([...taskSection.querySelectorAll("li")].map((element) => element.textContent)).toEqual([
-    "Stored task — blocked",
-    "New task — done",
-  ]);
-  const entries = container.querySelectorAll(".timeline li");
-  expect(entries).toHaveLength(1);
-  expect(entries[0]?.textContent).toContain("Task: New task — done");
-  expect(entries[0]?.textContent).toContain("Delivered");
+  expect(requestSection.querySelector("li")?.textContent).toBe(
+    "Export files — accepted (complete)",
+  );
+  expect(container.querySelector(".timeline li:last-child")?.textContent).toContain("Delivered");
 });
 
 test("keeps the worker feed mounted through an orchestrator reset and restores orchestrator controls", async () => {
@@ -231,7 +294,7 @@ test("keeps the worker feed mounted through an orchestrator reset and restores o
   const panel = container.querySelector('[aria-label="Worker timeline"]')!;
   expect(panel.querySelector(".markdown h2")?.textContent).toBe("Worker output");
   expect(panel.querySelector(".markdown strong")?.textContent).toBe("Worker streaming");
-  expect(container.querySelector("textarea")?.closest("[hidden]")).not.toBeNull();
+  expect(container.querySelector("#prompt")?.closest("[hidden]")).not.toBeNull();
   expect(button(container, "Abort").disabled).toBe(false);
 
   root.onerror?.(new Event("error"));
@@ -264,13 +327,13 @@ test("keeps the worker feed mounted through an orchestrator reset and restores o
   button(panel, "Back to orchestrator").click();
   flush();
   expect(worker.closed).toBe(true);
-  expect(container.querySelector("textarea")?.closest("[hidden]")).toBeNull();
+  expect(container.querySelector("#prompt")?.closest("[hidden]")).toBeNull();
   expect(container.querySelector('[aria-label="Orchestrator timeline"]')?.textContent).toContain(
     "not_implemented: No executor yet",
   );
 });
 
-test("switches projects without carrying over worker streams, tasks, or a prompt draft", async () => {
+test("switches projects without carrying over worker streams, ledger records, or a prompt draft", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(() => Promise.resolve(Response.json([firstProject, secondProject]))),
@@ -281,6 +344,14 @@ test("switches projects without carrying over worker streams, tasks, or a prompt
     id: "task",
     title: "First project task",
     status: "open",
+    requestIds: ["request"],
+    createdAt: day,
+    updatedAt: day,
+  };
+  const request: RequestRecord = {
+    id: "request",
+    title: "First project request",
+    status: "open",
     createdAt: day,
     updatedAt: day,
   };
@@ -288,14 +359,20 @@ test("switches projects without carrying over worker streams, tasks, or a prompt
     cursor: cursor(1),
     reset: false,
     partial: null,
-    ledger: { ...EMPTY_LEDGER, works: { worker: workRecord }, tasks: { task } },
+    ledger: {
+      ...EMPTY_LEDGER,
+      works: { worker: workRecord },
+      tasks: { task },
+      requests: { request },
+    },
     timeline: timeline([
       { cursor: cursor(1), item: { type: "work", itemId: "worker", record: workRecord } },
     ]),
   });
   flush();
   expect(container.textContent).toContain(task.title);
-  enterValue(container.querySelector("textarea")!, "First project draft");
+  expect(container.textContent).toContain(request.title);
+  enterValue(container.querySelector<HTMLTextAreaElement>("#prompt")!, "First project draft");
   button(container, "Worker objective").click();
   flush();
   const worker = Source.connections[1];
@@ -307,8 +384,9 @@ test("switches projects without carrying over worker streams, tasks, or a prompt
   expect(first.closed).toBe(true);
   expect(worker.closed).toBe(true);
   expect(Source.connections[2]?.url).toBe(`/api/projects/${secondProject.id}/events`);
-  expect(container.querySelector("textarea")?.value).toBe("");
+  expect(container.querySelector<HTMLTextAreaElement>("#prompt")?.value).toBe("");
   expect(container.textContent).not.toContain(task.title);
+  expect(container.textContent).not.toContain(request.title);
   expect(container.querySelector('[aria-label="Worker timeline"]')).toBeNull();
   await mountWorkspace(4);
   expect(Source.connections[3]?.url).toBe(`/api/projects/${secondProject.id}/events`);

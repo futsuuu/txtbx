@@ -23,6 +23,13 @@ export function RootItem(props: {
       );
     case "orchestrator.message":
       return <MarkdownMessage text={item.text} />;
+    case "request":
+      return (
+        <div class="plain">
+          <strong>Request: </strong>
+          {item.record.title} — {item.record.status}
+        </div>
+      );
     case "task":
       return (
         <div class="plain">

@@ -191,7 +191,7 @@ describe("txtbx daemon", () => {
     const noticeStarted = latch();
     const finishNotice = latch();
     let noticeText = "";
-    const { projectUrl, runtime, close } = await openDaemon(
+    const { daemon, project, projectUrl, runtime, close } = await openDaemon(
       onTestFinished,
       undefined,
       await openNodeSqliteStorage(database),
@@ -250,6 +250,16 @@ describe("txtbx daemon", () => {
       const list = await fetch(`${projectUrl}/requests`);
       expect(list.status).toBe(200);
       expect(parseWire(ListRequestsResponseSchema, await list.json())).toEqual([created, second]);
+      const remote = await runCli(process.execPath, [
+        cliPath,
+        "requests",
+        "--daemon-url",
+        daemon.url,
+        "--project",
+        project.id,
+        "--json",
+      ]);
+      expect(JSON.parse(remote.stdout)).toEqual([created, second]);
       const expectedRequests = { [created.id]: created, [second.id]: second };
       const snapshot = await fetch(`${projectUrl}/snapshot`);
       expect(parseWire(TxtbxInspectionSchema, await snapshot.json()).ledger.requests).toEqual(
@@ -265,6 +275,14 @@ describe("txtbx daemon", () => {
         "orchestrator.message",
       ]);
       await close();
+      const local = await runCli(
+        process.execPath,
+        [cliPath, "requests", "--fake", "--db", database],
+        {
+          env: { ...process.env, TXTBX_DAEMON_URL: undefined },
+        },
+      );
+      expect(local.stdout).toContain(`${created.id}: Deliver report (open)`);
       const restarted = await openDaemon(
         onTestFinished,
         undefined,

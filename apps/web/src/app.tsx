@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Composer } from "./composer.tsx";
 import { FeedControls, PartialMessage } from "./feed-controls.tsx";
 import { ProjectPicker } from "./project-picker.tsx";
+import { RequestPanel } from "./request-panel.tsx";
 import { RootItem } from "./root-item.tsx";
 import { TaskPanel } from "./task-panel.tsx";
 import { isRunning } from "./timeline-state.ts";
@@ -25,6 +26,7 @@ function ProjectWorkspace(props: { projectPath: string }) {
   const projectPath = props.projectPath;
   const feed = useTimeline(projectPath, rootSchemas);
   const running = createMemo(() => isRunning(feed.state().runState));
+  const requests = createMemo(() => feed.state().requests);
   const tasks = createMemo(() => feed.state().tasks);
   const [selectedWorkId, selectWork] = createSignal<string>();
   const workRecord = createMemo(() => {
@@ -34,12 +36,14 @@ function ProjectWorkspace(props: { projectPath: string }) {
 
   return (
     <>
-      <TaskPanel
+      <RequestPanel
         projectPath={projectPath}
+        requests={requests()}
         tasks={tasks()}
         connected={feed.connected()}
         hidden={selectedWorkId() !== undefined}
       />
+      <TaskPanel tasks={tasks()} hidden={selectedWorkId() !== undefined} />
       <section aria-label="Orchestrator timeline" hidden={selectedWorkId() !== undefined}>
         <FeedControls feed={feed} />
         <ol class="timeline">

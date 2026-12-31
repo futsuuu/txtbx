@@ -1,9 +1,15 @@
-import { ListProjectsResponseSchema, parseWire, ProjectRecordSchema } from "@txtbx/protocol";
+import {
+  ListProjectsResponseSchema,
+  ListRequestsResponseSchema,
+  parseWire,
+  ProjectRecordSchema,
+} from "@txtbx/protocol";
 import type {
   CapabilityResult,
   CreateProjectRequest,
   InvokeRequest,
   JsonObject,
+  RequestRecord,
   RunRequest,
   TaskRecord,
   TxtbxAbortResult,
@@ -16,6 +22,7 @@ export interface TxtbxClient {
   abort(): Promise<TxtbxAbortResult>;
   inspect(): Promise<TxtbxInspection>;
   listTasks(): Promise<Array<TaskRecord>>;
+  listRequests(): Promise<ReadonlyArray<RequestRecord>>;
   invoke(surfaceId: string, tool: string, args: JsonObject): Promise<CapabilityResult>;
 }
 
@@ -42,6 +49,8 @@ export function createDaemonClient(value: string) {
         abort: () => request(`${path}/abort`, {}),
         inspect: () => request(`${path}/snapshot`),
         listTasks: () => request(`${path}/tasks`),
+        listRequests: async () =>
+          parseWire(ListRequestsResponseSchema, await request(`${path}/requests`)),
         invoke: (surfaceId, tool, args) =>
           request(`${path}/invoke`, { surfaceId, tool, args } satisfies InvokeRequest),
       };
