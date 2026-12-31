@@ -55,7 +55,7 @@ override either default, or use `--state-dir` for the standalone daemon.
 The state directory must not be inside or equal to any registered root.
 Only one daemon can own a state directory. If an unclean exit leaves
 `daemon.lock`, remove it only after confirming no daemon is using that
-state directory. There is no migration from the old daemon database.
+state directory.
 
 The daemon's model, thinking, read-only, fake, and auth settings apply to
 all its projects. Both model roles default to `openai/gpt-6.2-sol` and use

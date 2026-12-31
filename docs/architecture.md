@@ -179,7 +179,5 @@ external side effects from worker tools are not exactly-once.
   `bash`-granted worker can reach the whole host filesystem.
 - The CLI reads Pi CLI's `auth.json` through a file-backed credential store;
   a real host should use an OS keychain or secret manager.
-- The request ledger schema requires fresh project state; project databases
-  from before requests were introduced are not migrated.
 - Pi Durable and Vite+ are pinned; upgrades need a recovery rehearsal
   against an existing database.
