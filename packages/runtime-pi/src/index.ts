@@ -27,6 +27,7 @@ export {
   type TxtbxRuntimeOptions,
 } from "./harness.ts";
 export { ORCHESTRATOR_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "./prompts.ts";
+export { RequestCreationConflictError } from "./requests.ts";
 export type { TimelineLog } from "./timeline.ts";
 export {
   PiDurableWorkerProvider,

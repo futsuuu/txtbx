@@ -217,7 +217,7 @@ describe("txtbx daemon", () => {
         requestId: "deliver-report",
         status: "accepted",
       };
-      const send = () => post(projectUrl, "/requests", submission);
+      const send = (body = submission) => post(projectUrl, "/requests", body);
       const [creation, retry] = await Promise.all([send(), send()]);
       expect(creation.status).toBe(201);
       expect(retry.status).toBe(201);
@@ -239,6 +239,14 @@ describe("txtbx daemon", () => {
         event: "timeline",
         data: eventWithItem(added),
       });
+
+      for (const changed of [
+        { ...submission, title: "Different report" },
+        { ...submission, description: "New outline" },
+      ]) {
+        await expectHttpError(send(changed), 409, /different title or description/);
+      }
+      expect(await runtime.runState()).toEqual({ active: true, queued: 0 });
 
       const secondResponse = await post(projectUrl, "/requests", { title: "Follow-up request" });
       expect(secondResponse.status).toBe(201);
@@ -291,6 +299,14 @@ describe("txtbx daemon", () => {
       const restartedRetry = await post(restarted.projectUrl, "/requests", submission);
       expect(restartedRetry.status).toBe(201);
       expect(await restartedRetry.json()).toEqual(created);
+      await expectHttpError(
+        post(restarted.projectUrl, "/requests", {
+          title: created.title,
+          requestId: submission.requestId,
+        }),
+        409,
+        /different title or description/,
+      );
       expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 0 });
       const restartedEvents = await openEvents(restarted.projectUrl, onTestFinished);
       const restartedSnapshot = parseWire(TimelineSnapshotSchema, (await restartedEvents()).data);

@@ -29,6 +29,7 @@ import type {
 } from "@txtbx/protocol";
 import {
   LegacyRunPromptUnavailableError,
+  RequestCreationConflictError,
   RunRequestConflictError,
   SurfaceToolLookupError,
 } from "@txtbx/runtime-pi";
@@ -217,7 +218,10 @@ export async function startDaemon({
       } else if (error instanceof ProjectRegistrationError) {
         status = 400;
         message = error.message;
-      } else if (error instanceof RunRequestConflictError) {
+      } else if (
+        error instanceof RunRequestConflictError ||
+        error instanceof RequestCreationConflictError
+      ) {
         status = 409;
         message = error.message;
       } else if (error instanceof LegacyRunPromptUnavailableError) {

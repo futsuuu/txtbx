@@ -108,8 +108,10 @@ return `404`; there are no unprefixed runtime routes.
 | POST   | `/run`, `/abort`, `/requests`, `/invoke`, `/approvals/<approvalId>/approve`, `/approvals/<approvalId>/reject`    |
 
 `POST /requests` accepts a nonblank `title` and optional `description` and
-`requestId` (an idempotency key). It returns the request record with `201`;
-retrying the same key returns the current record without creating another.
+`requestId` (an idempotency key). It returns the request record with `201`.
+Retrying the same key with the same trimmed title and optional description
+returns the current record without creating another. Reusing the key with
+different content returns `409`.
 
 See [architecture](docs/architecture.md) for admission and streaming behavior.
 

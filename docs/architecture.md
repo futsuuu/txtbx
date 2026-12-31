@@ -61,19 +61,22 @@ Runtime paths below are relative to `/projects/<projectId>`.
   worker admits the notice in its tool transaction without waiting for the
   delegate's turn to end. The request row stands in for the notice in the UI.
   A failed run leaves pending notices queued until new input arrives; an
-  abort can withdraw a notice without deleting the request.
+  abort can withdraw a notice without deleting the request. Retrying request
+  creation with the same key does not requeue a withdrawn notice.
 
 ## Timeline delivery
 
 The ledger holds request, task, work, and approval records. A request captures
 an outside ask, not a conversation or work history. Its title and description
 are immutable. Tasks are non-nested implementation units and store the links
-(`requestIds`); neither requests nor tasks store a reverse list. Acceptance
-requires a linked task, and completion is derived from all linked tasks being
-`done`, not stored as a request status. Work is one delegation, optionally
-linked to a task via `work.taskId`. Surfaces can bind the read-only
-`txtbx.tasks.list` and `txtbx.works.list` capabilities. Immutable surfaces are stored by ID in a
-separate Pi Durable document, which `POST /invoke` uses to resolve bindings.
+(`requestIds`); requests do not store reverse links. An accepted request must
+always have at least one linked task. Declining or reopening an accepted
+request leaves its task links intact. Completion is derived from all linked
+tasks being `done`, not stored as a request status. Work is one delegation,
+optionally linked to a task via `work.taskId`. Surfaces can bind the read-only
+`txtbx.tasks.list` and `txtbx.works.list` capabilities. Immutable surfaces are
+stored by ID in a separate Pi Durable document, which `POST /invoke` uses to
+resolve bindings.
 `/snapshot` and `/run` return that index as top-level `surfaces`. SSE embeds
 artifacts in timeline items instead, including on initial load and backfill.
 `txtbx.ledger.read` does not return surfaces; use `txtbx.surfaces.list` to list them.
@@ -176,5 +179,7 @@ external side effects from worker tools are not exactly-once.
   `bash`-granted worker can reach the whole host filesystem.
 - The CLI reads Pi CLI's `auth.json` through a file-backed credential store;
   a real host should use an OS keychain or secret manager.
+- The request ledger schema requires fresh project state; project databases
+  from before requests were introduced are not migrated.
 - Pi Durable and Vite+ are pinned; upgrades need a recovery rehearsal
   against an existing database.

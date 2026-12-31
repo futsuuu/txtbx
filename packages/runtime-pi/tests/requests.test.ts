@@ -83,6 +83,73 @@ it("requires a linked task to accept a request and supports links in both task t
   ).toEqual([first, second, acceptedFirst, acceptedSecond]);
 });
 
+it.for(["declined", "open"] as const)(
+  "protects the last link on an accepted request until it becomes %s",
+  async (status, { onTestFinished }) => {
+    const { faux, runtime } = await openRuntime();
+    onTestFinished(() => runtime.close());
+    faux.setResponses([fauxAssistantMessage("Read later")]);
+    const request = await runtime.createRequest({ title: "Improve export" });
+    await runtime.root.waitForIdle(BACKGROUND_CONTEXT);
+
+    let firstTaskId = "";
+    let secondTaskId = "";
+    faux.setResponses([
+      call(CREATE_TASK_TOOL, { title: "Export task", requestIds: [request.id] }),
+      (transcript) => {
+        firstTaskId = parseWire(
+          TaskRecordSchema,
+          JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
+        ).id;
+        return call(UPDATE_REQUEST_TOOL, { requestId: request.id, status: "accepted" });
+      },
+      (transcript) => {
+        expect(JSON.parse(resultText(transcript, UPDATE_REQUEST_TOOL))).toMatchObject({
+          status: "accepted",
+        });
+        return call(UPDATE_TASK_TOOL, { taskId: firstTaskId, title: "Renamed", requestIds: [] });
+      },
+      (transcript) => {
+        expect(resultText(transcript, UPDATE_TASK_TOOL, true)).toContain(
+          "must keep at least one linked task",
+        );
+        return call(CREATE_TASK_TOOL, { title: "Second task", requestIds: [request.id] });
+      },
+      (transcript) => {
+        secondTaskId = parseWire(
+          TaskRecordSchema,
+          JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
+        ).id;
+        return call(UPDATE_TASK_TOOL, { taskId: firstTaskId, requestIds: [] });
+      },
+      (transcript) => {
+        expect(JSON.parse(resultText(transcript, UPDATE_TASK_TOOL))).toMatchObject({
+          title: "Export task",
+          requestIds: [],
+        });
+        return call(UPDATE_REQUEST_TOOL, { requestId: request.id, status });
+      },
+      async (transcript) => {
+        expect(JSON.parse(resultText(transcript, UPDATE_REQUEST_TOOL))).toMatchObject({ status });
+        expect(
+          (await runtime.listTasks()).find(({ id }) => id === secondTaskId)?.requestIds,
+        ).toEqual([request.id]);
+        return call(UPDATE_TASK_TOOL, { taskId: secondTaskId, requestIds: [] });
+      },
+      fauxAssistantMessage("Updated links"),
+    ]);
+    const result = await runtime.run("Triage the request and update its links");
+    expect(result.answer).toBe("Updated links");
+    expect(result.ledger.requests[request.id]?.status).toBe(status);
+    expect(result.ledger.tasks[secondTaskId]?.requestIds).toEqual([]);
+    expect(
+      (await runtime.timeline.page())?.events.flatMap(({ item }) =>
+        item.type === "task" ? [item.record.requestIds] : [],
+      ),
+    ).toEqual([[request.id], [request.id], [], []]);
+  },
+);
+
 it("rejects unknown request IDs when creating or updating a task", async ({ onTestFinished }) => {
   const { faux, runtime } = await openRuntime();
   onTestFinished(() => runtime.close());
@@ -115,17 +182,19 @@ it("rejects unknown request IDs when creating or updating a task", async ({ onTe
   ]);
 });
 
-it("records a decline reason without changing the request title or description", async ({
+it("returns the current request on replay, including its decline reason", async ({
   onTestFinished,
 }) => {
   let currentTime = new Date("2027-01-01T00:00:00Z");
   const { faux, runtime } = await openRuntime(() => currentTime);
   onTestFinished(() => runtime.close());
   faux.setResponses([fauxAssistantMessage("Read later")]);
-  const request = await runtime.createRequest({
+  const submission = {
     title: "Add PDF export",
     description: "For printing",
-  });
+    requestId: "pdf-export",
+  };
+  const request = await runtime.createRequest(submission);
   await runtime.root.waitForIdle(BACKGROUND_CONTEXT);
 
   currentTime = new Date("2027-01-02T00:00:00Z");
@@ -138,12 +207,22 @@ it("records a decline reason without changing the request title or description",
     fauxAssistantMessage("Declined"),
   ]);
   const result = await runtime.run("Decline the duplicate request");
-  expect(result.ledger.requests[request.id]).toEqual({
+  const declined = {
     ...request,
     status: "declined",
     statusReason: "Already supported",
     updatedAt: currentTime.toISOString(),
-  });
+  };
+  expect(result.ledger.requests[request.id]).toEqual(declined);
+  expect(await runtime.createRequest({ ...submission, title: "  Add PDF export  " })).toEqual(
+    declined,
+  );
+  expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
+  expect(
+    (await runtime.timeline.page())?.events.flatMap(({ item }) =>
+      item.type === "request" ? [item.record] : [],
+    ),
+  ).toEqual([request, declined]);
 });
 
 it("lets a worker with no coding grants file a request, then triages it in a follow-up turn", async ({

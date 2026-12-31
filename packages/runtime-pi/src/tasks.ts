@@ -76,6 +76,23 @@ export async function updateTaskRecord(
   ) {
     return previous;
   }
+  const removedRequestIds =
+    input.requestIds === undefined
+      ? []
+      : previous.requestIds.filter((id) => !requestIds.includes(id));
+  if (removedRequestIds.length > 0) {
+    const { requests, tasks } = await tx.doc(LedgerDoc, conversationId);
+    for (const requestId of removedRequestIds) {
+      if (
+        requests[requestId]?.status === "accepted" &&
+        !Object.values(tasks).some((task) => task.id !== id && task.requestIds.includes(requestId))
+      ) {
+        throw new TxtbxValidationError([
+          `request ${requestId} is accepted and must keep at least one linked task`,
+        ]);
+      }
+    }
+  }
   const updated: TaskRecord = {
     id,
     title,

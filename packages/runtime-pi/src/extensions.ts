@@ -116,7 +116,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const updateTask = defineTool({
     name: UPDATE_TASK_TOOL,
     description:
-      "Update a task by ID. Omit fields to leave them unchanged. If supplied, requestIds replaces all links. Only done tasks have a result. A done or cancelled task cannot change status.",
+      "Update a task by ID. Omit fields to leave them unchanged. If supplied, requestIds replaces all links, but an accepted request must keep at least one linked task. Only done tasks have a result. A done or cancelled task cannot change status.",
     parameters: obj({
       taskId: str(),
       title: opt(str()),

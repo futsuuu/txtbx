@@ -5,6 +5,12 @@ import type { CreateRequestRequest, RequestRecord, RequestStatus } from "@txtbx/
 import { LedgerDoc, RequestCreationKeysDoc } from "./documents.ts";
 import { appendTimeline } from "./timeline.ts";
 
+export class RequestCreationConflictError extends Error {
+  constructor() {
+    super("requestId already used with a different title or description");
+  }
+}
+
 export async function admitRequest(
   tx: Tx,
   root: Conversation,
@@ -12,6 +18,11 @@ export async function admitRequest(
   now: Date,
   creationKey?: string,
 ): Promise<RequestRecord> {
+  const title = input.title.trim();
+  const { description } = input;
+  if (title.length === 0) {
+    throw new TxtbxValidationError(["request title must not be empty"]);
+  }
   const ledger = await tx.doc(LedgerDoc, root.id);
   const creationKeys =
     creationKey === undefined ? undefined : await tx.doc(RequestCreationKeysDoc, root.id);
@@ -21,17 +32,16 @@ export async function admitRequest(
     if (existing === undefined) {
       throw new Error(`missing request for creation key: ${existingId}`);
     }
+    if (title !== existing.title || description !== existing.description) {
+      throw new RequestCreationConflictError();
+    }
     return { ...existing };
-  }
-  const title = input.title.trim();
-  if (title.length === 0) {
-    throw new TxtbxValidationError(["request title must not be empty"]);
   }
   const timestamp = now.toISOString();
   const record: RequestRecord = {
     id: `request-${randomUUID()}`,
     title,
-    ...(input.description === undefined ? {} : { description: input.description }),
+    ...(description === undefined ? {} : { description }),
     status: "open",
     createdAt: timestamp,
     updatedAt: timestamp,
