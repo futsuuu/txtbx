@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { copyJson } from "@earendil-works/chord/json";
 import { defineExtension, defineTool, hook, section, ToolTask } from "@earendil-works/pi-durable";
-import type { ConversationId, Extension } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, Extension } from "@earendil-works/pi-durable";
 import { arr, int, obj, oneOf, opt, str, unknown, unsafe } from "@earendil-works/pi-schema";
 import {
   createSurfaceArtifact,
@@ -13,11 +13,12 @@ import {
   toJsonValue,
   TxtbxValidationError,
 } from "@txtbx/core";
-import { TASK_STATUSES, TOOL_CAPABILITIES } from "@txtbx/protocol";
+import { REQUEST_STATUSES, TASK_STATUSES, TOOL_CAPABILITIES } from "@txtbx/protocol";
 import type {
   CapabilityPolicy,
   JsonValue,
   ModelRef,
+  RequestRecord,
   SurfaceArtifact,
   TaskRecord,
   WorkerReport,
@@ -25,16 +26,14 @@ import type {
 } from "@txtbx/protocol";
 import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
 import { LedgerDoc, SurfaceArtifactsDoc, WorkDoc } from "./documents.ts";
-import {
-  createTaskRecord,
-  listTaskRecords,
-  readTask,
-  saveTask,
-  updateTaskRecord,
-} from "./tasks.ts";
+import { admitRequest, listRequestRecords, updateRequestRecord } from "./requests.ts";
+import { createTaskRecord, listTaskRecords, readTask, updateTaskRecord } from "./tasks.ts";
 import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
 
+export const CREATE_REQUEST_TOOL = "create_request";
+export const LIST_REQUESTS_TOOL = "list_requests";
+export const UPDATE_REQUEST_TOOL = "update_request";
 export const CREATE_TASK_TOOL = "create_task";
 export const UPDATE_TASK_TOOL = "update_task";
 export const LIST_TASKS_TOOL = "list_tasks";
@@ -54,10 +53,48 @@ export type OrchestratorExtensionOptions = {
 export function createOrchestratorExtension(options: OrchestratorExtensionOptions): Extension {
   const now = options.now ?? (() => new Date());
 
+  const listRequests = defineTool({
+    name: LIST_REQUESTS_TOOL,
+    description: "List all current requests in the project ledger.",
+    parameters: obj({}),
+    structuredOutputSchema: unsafe<Array<RequestRecord>>(),
+    replay: "safe",
+    execute: async (_arguments, api, context) => {
+      assertOrchestratorCapability(options.policy, "txtbx.requests.list");
+      const records = await api.commit(
+        (tx) => listRequestRecords(tx, options.rootConversationId()),
+        context,
+      );
+      return structuredToolResult(records);
+    },
+  });
+
+  const updateRequest = defineTool({
+    name: UPDATE_REQUEST_TOOL,
+    description:
+      "Set a request's triage status and optional reason. Omit the reason to clear it. Acceptance requires at least one task linked to the request.",
+    parameters: obj({
+      requestId: str(),
+      status: oneOf(REQUEST_STATUSES),
+      statusReason: opt(str()),
+    }),
+    structuredOutputSchema: unsafe<RequestRecord>(),
+    replay: "safe",
+    executionMode: "sequential",
+    execute: async ({ requestId, ...decision }, api, context) => {
+      assertOrchestratorCapability(options.policy, "txtbx.request.update");
+      const record = await api.commit(
+        (tx) => updateRequestRecord(tx, options.rootConversationId(), requestId, decision, now()),
+        context,
+      );
+      return structuredToolResult(record);
+    },
+  });
+
   const createTask = defineTool({
     name: CREATE_TASK_TOOL,
-    description: "Record a result to achieve as a new open task.",
-    parameters: obj({ title: str(), description: opt(str()) }),
+    description: "Record a result to achieve as a new open task, optionally linked to requests.",
+    parameters: obj({ title: str(), description: opt(str()), requestIds: opt(arr(str())) }),
     structuredOutputSchema: unsafe<TaskRecord>(),
     replay: "safe",
     executionMode: "sequential",
@@ -70,9 +107,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
         if (existing !== undefined) {
           return existing;
         }
-        const created = createTaskRecord(args, id, now());
-        await saveTask(tx, rootConversationId, created);
-        return created;
+        return createTaskRecord(tx, rootConversationId, args, id, now());
       }, context);
       return structuredToolResult(record);
     },
@@ -81,30 +116,22 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const updateTask = defineTool({
     name: UPDATE_TASK_TOOL,
     description:
-      "Update a task by ID. Omit fields to leave them unchanged. Only done tasks have a result. Only the user can change a done or cancelled task's status.",
+      "Update a task by ID. Omit fields to leave them unchanged. If supplied, requestIds replaces all links. Only done tasks have a result. A done or cancelled task cannot change status.",
     parameters: obj({
       taskId: str(),
       title: opt(str()),
       description: opt(str()),
+      requestIds: opt(arr(str())),
       status: opt(oneOf(TASK_STATUSES)),
       result: opt(str()),
     }),
     structuredOutputSchema: unsafe<TaskRecord>(),
-    // A replay could overwrite an intervening update from the daemon API.
-    replay: "unsafe",
+    replay: "safe",
     executionMode: "sequential",
     execute: async ({ taskId, ...changes }, api, context) => {
       assertOrchestratorCapability(options.policy, "txtbx.task.update");
       const record = await api.commit(
-        (tx) =>
-          updateTaskRecord(
-            tx,
-            options.rootConversationId(),
-            taskId,
-            changes,
-            now(),
-            "orchestrator",
-          ),
+        (tx) => updateTaskRecord(tx, options.rootConversationId(), taskId, changes, now()),
         context,
       );
       if (record === undefined) {
@@ -287,20 +314,58 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
 
   return defineExtension({
     name: "txtbx-orchestrator",
-    tools: [createTask, updateTask, listTasks, listWorks, delegateWorker, publishSurface],
+    tools: [
+      listRequests,
+      updateRequest,
+      createTask,
+      updateTask,
+      listTasks,
+      listWorks,
+      delegateWorker,
+      publishSurface,
+    ],
     sections: [
       section(
         "txtbx-orchestrator",
         () =>
-          "The orchestrator manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself.",
+          "The orchestrator triages requests, manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself.",
       ),
     ],
   });
 }
 
-export function createWorkerExtension(): Extension {
+export function createWorkerExtension(options: {
+  readonly rootConversation: () => Conversation;
+  readonly now: () => Date;
+}): Extension {
+  const createRequest = defineTool({
+    name: CREATE_REQUEST_TOOL,
+    description:
+      "File an out-of-scope issue for the orchestrator to triage. Include only the context needed to judge it.",
+    parameters: obj({ title: str(), description: opt(str()) }),
+    structuredOutputSchema: unsafe<RequestRecord>(),
+    replay: "safe",
+    execute: async (input, api, context) => {
+      // Commit from the child tool without joining the host admission queue: an
+      // abort there may be waiting for the delegate and its children to exit.
+      const record = await api.commit(
+        (tx) =>
+          admitRequest(
+            tx,
+            options.rootConversation(),
+            input,
+            options.now(),
+            `worker-tool:${api.taskId}`,
+          ),
+        context,
+      );
+      return structuredToolResult(record);
+    },
+  });
+
   return defineExtension({
     name: "txtbx-worker",
+    tools: [createRequest],
     sections: [
       section(
         "txtbx-worker",
@@ -325,7 +390,8 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {
-          if (!isToolCapability(call.name)) {
+          const isRequestCreation = call.name === CREATE_REQUEST_TOOL;
+          if (!isRequestCreation && !isToolCapability(call.name)) {
             return { block: `workers may not call ${call.name}` };
           }
           const work = (await api.snapshot(WorkDoc, api.conversationId, context))?.work;
@@ -336,7 +402,7 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
             {
               id: call.id,
               principal: { kind: "worker", id: work.id, workId: work.id },
-              capability: call.name,
+              capability: isRequestCreation ? "txtbx.request.create" : call.name,
               arguments: {},
               requestedAt: new Date().toISOString(),
             },

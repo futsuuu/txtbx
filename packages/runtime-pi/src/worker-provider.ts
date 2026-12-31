@@ -78,7 +78,7 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
           ? {}
           : { thinkingLevel: this.#options.thinkingLevel }),
         extensions: [this.#options.workerExtension, CodingTools, this.#options.guardExtension],
-        tools: selectedTools,
+        tools: [...selectedTools, ...(this.#options.workerExtension.tools ?? [])],
         instructions: WORKER_INSTRUCTIONS,
         cwd: work.cwd,
         maxTurns: work.maxTurns,

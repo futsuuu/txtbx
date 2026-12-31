@@ -19,7 +19,7 @@ import {
   ListProjectsResponseSchema,
   parseWire,
   ProjectRecordSchema,
-  TaskRecordSchema,
+  CreateRequestResponseSchema,
   TimelinePageSchema,
   TxtbxInspectionSchema,
   TxtbxRunResultSchema,
@@ -79,7 +79,14 @@ it("persists the registry and isolates project tasks, works, surfaces, and timel
   expect(await listProjects(daemon.url)).toEqual([first, second]);
   expect((await readdir(stateDirectory)).sort()).toEqual(["daemon.lock", "projects.json"]);
 
-  for (const endpoint of ["snapshot", "events", "tasks", "timeline", "works/unknown/timeline"]) {
+  for (const endpoint of [
+    "snapshot",
+    "events",
+    "tasks",
+    "requests",
+    "timeline",
+    "works/unknown/timeline",
+  ]) {
     expect((await fetch(`${daemon.url}/projects/unknown/${endpoint}`)).status).toBe(404);
     expect((await fetch(`${daemon.url}/${endpoint}`)).status).toBe(404);
   }
@@ -104,29 +111,32 @@ it("persists the registry and isolates project tasks, works, surfaces, and timel
   expect(workId).toBeDefined();
   const [surfaceId] = Object.keys(result.surfaces);
   expect(surfaceId).toBeDefined();
-  const taskResponse = await post(firstUrl, "/tasks", { title: "Only in first" });
-  expect(taskResponse.status).toBe(201);
-  const task = parseWire(TaskRecordSchema, await taskResponse.json());
-  expect(await getJson(`${firstUrl}/tasks`)).toContainEqual(task);
+  const submission = { title: "Only in first", requestId: "same-key" };
+  const requestResponse = await post(firstUrl, "/requests", submission);
+  expect(requestResponse.status).toBe(201);
+  const request = parseWire(CreateRequestResponseSchema, await requestResponse.json());
+  expect(await getJson(`${firstUrl}/requests`)).toEqual([request]);
   expect((await fetch(`${firstUrl}/works/${workId}/timeline`)).status).toBe(200);
   const firstPage = parseWire(TimelinePageSchema, await getJson(`${firstUrl}/timeline`));
   expect(firstPage.events.map(({ item }) => item.type)).toContain("work");
-  expect(firstPage.events.map(({ item }) => item.type)).toContain("task");
-  expect(await getJson(`${secondUrl}/tasks`)).toEqual([]);
-  const foreignUpdate = await fetch(`${secondUrl}/tasks/${task.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: "Must not update first" }),
-  });
-  expect(foreignUpdate.status).toBe(404);
+  expect(firstPage.events.map(({ item }) => item.type)).toContain("request");
+  expect(await getJson(`${secondUrl}/requests`)).toEqual([]);
   expect((await post(secondUrl, "/invoke", { surfaceId, tool: "unknown" })).status).toBe(404);
   expect(await inspect(secondUrl)).toMatchObject({
     cwd: second.root,
-    ledger: { tasks: {}, works: {} },
+    ledger: { requests: {}, tasks: {}, works: {} },
     surfaces: {},
   });
   expect((await fetch(`${secondUrl}/works/${workId}/timeline`)).status).toBe(404);
   expect(parseWire(TimelinePageSchema, await getJson(`${secondUrl}/timeline`)).events).toEqual([]);
+  const secondRequestResponse = await post(secondUrl, "/requests", {
+    ...submission,
+    title: "Only in second",
+  });
+  expect(secondRequestResponse.status).toBe(201);
+  const secondRequest = parseWire(CreateRequestResponseSchema, await secondRequestResponse.json());
+  expect(secondRequest.id).not.toBe(request.id);
+  expect(await getJson(`${secondUrl}/requests`)).toEqual([secondRequest]);
   await access(join(stateDirectory, "projects", `${first.id}.sqlite`));
   await access(join(stateDirectory, "projects", `${second.id}.sqlite`));
   expect(await readdir(firstRoot)).toEqual([]);
@@ -138,11 +148,11 @@ it("persists the registry and isolates project tasks, works, surfaces, and timel
   expect((await post(restarted.url, "/projects", { name: "Duplicate", root: alias })).status).toBe(
     400,
   );
-  expect(await getJson(`${restarted.url}/projects/${first.id}/tasks`)).toContainEqual(task);
+  expect(await getJson(`${restarted.url}/projects/${first.id}/requests`)).toEqual([request]);
   expect((await inspect(`${restarted.url}/projects/${first.id}`)).ledger.works).toEqual(
     result.ledger.works,
   );
-  expect(await getJson(`${restarted.url}/projects/${second.id}/tasks`)).toEqual([]);
+  expect(await getJson(`${restarted.url}/projects/${second.id}/requests`)).toEqual([secondRequest]);
 });
 
 it("rejects a state directory inside a project at registration and startup, even through a symlink", async ({

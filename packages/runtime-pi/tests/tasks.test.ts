@@ -104,6 +104,7 @@ it("manages tasks through tools and delegates linked and standalone work", async
     title: "Result shipped",
     description: "Final",
     status: "done",
+    requestIds: [],
     result: "Delivered",
     createdAt: initialTime,
     updatedAt: updatedTime,
@@ -143,7 +144,7 @@ it("manages tasks through tools and delegates linked and standalone work", async
 });
 
 it.for(["done", "cancelled"] as const)(
-  "rejects a stale orchestrator update after the user sets a task to %s",
+  "rejects changing a task's status after the orchestrator sets it to %s",
   async (terminalStatus, { onTestFinished }) => {
     const faux = fauxProvider({
       provider: DEMO_MODEL.provider,
@@ -162,20 +163,20 @@ it.for(["done", "cancelled"] as const)(
     let taskId = "";
     faux.setResponses([
       call(CREATE_TASK_TOOL, { title: "Original task" }),
-      async (transcript) => {
+      (transcript) => {
         const task = parseWire(
           TaskRecordSchema,
           JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
         );
         taskId = task.id;
         expect(task.status).toBe("open");
-        await runtime.updateTask(taskId, { status: terminalStatus });
-        return call(UPDATE_TASK_TOOL, { taskId, status: "in_progress", title: "Stale title" });
+        return call(UPDATE_TASK_TOOL, { taskId, status: terminalStatus });
       },
+      () => call(UPDATE_TASK_TOOL, { taskId, status: "in_progress", title: "Stale title" }),
       (transcript) => {
         expect(toolResult(transcript, UPDATE_TASK_TOOL).isError).toBe(true);
         const error = resultText(transcript, UPDATE_TASK_TOOL);
-        expect(error).toContain(`is ${terminalStatus}; only the user can change its status`);
+        expect(error).toContain(`is ${terminalStatus}; its status cannot change`);
         expect(error).toContain("Re-read the ledger with list_tasks");
         return fauxAssistantMessage("Task already closed");
       },
@@ -185,9 +186,6 @@ it.for(["done", "cancelled"] as const)(
     expect(run.ledger.tasks[taskId]).toMatchObject({
       title: "Original task",
       status: terminalStatus,
-    });
-    await expect(runtime.updateTask(taskId, { status: "open" })).resolves.toMatchObject({
-      status: "open",
     });
   },
 );

@@ -1,15 +1,13 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { TxtbxValidationError } from "@txtbx/core";
 import {
   CreateProjectRequestSchema,
-  CreateTaskRequestSchema,
+  CreateRequestRequestSchema,
   InvokeRequestSchema,
   JsonObjectSchema,
   RunRequestSchema,
   safeParseWire,
-  UpdateTaskRequestSchema,
 } from "@txtbx/protocol";
 import type {
   ErrorResponse,
@@ -48,8 +46,7 @@ const HEARTBEAT_MS = 15_000;
 const SHUTDOWN_GRACE_MS = 3000;
 
 type Mutation =
-  | { event: "run" | "invoke" | "abort" | "create_task" }
-  | { event: "update_task"; encodedTaskId: string }
+  | { event: "run" | "invoke" | "abort" | "create_request" }
   | { event: ApprovalAction; encodedApprovalId: string };
 type EventLog =
   | TimelineLog<TimelineItem, { ledger: TxtbxLedger }>
@@ -269,13 +266,16 @@ export async function startDaemon({
         return;
       }
       const body = await handleMutation(runtime, request, mutation);
-      return { body, status: mutation.event === "create_task" ? 201 : 200 };
+      return { body, status: mutation.event === "create_request" ? 201 : 200 };
     }
     if (request.method !== "GET") {
       throw new HttpError(404, "unknown endpoint");
     }
     if (path === "/tasks") {
       return { body: await (await runtimeFor(project)).listTasks() };
+    }
+    if (path === "/requests") {
+      return { body: await (await runtimeFor(project)).listRequests() };
     }
     if (path === "/snapshot") {
       return { body: await (await runtimeFor(project)).inspect() };
@@ -508,15 +508,11 @@ function matchTimeline(
 }
 
 function matchMutation(method: string | undefined, path: string): Mutation | undefined {
-  if (method === "PATCH") {
-    const encodedTaskId = /^\/tasks\/([^/]+)$/.exec(path)?.[1];
-    return encodedTaskId === undefined ? undefined : { event: "update_task", encodedTaskId };
-  }
   if (method !== "POST") {
     return undefined;
   }
-  if (path === "/tasks") {
-    return { event: "create_task" };
+  if (path === "/requests") {
+    return { event: "create_request" };
   }
   if (path === "/run" || path === "/invoke") {
     return { event: path === "/run" ? "run" : "invoke" };
@@ -533,37 +529,15 @@ function matchMutation(method: string | undefined, path: string): Mutation | und
 
 async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, mutation: Mutation) {
   switch (mutation.event) {
-    case "create_task": {
-      const parsed = safeParseWire(CreateTaskRequestSchema, await readJsonObject(request));
+    case "create_request": {
+      const parsed = safeParseWire(CreateRequestRequestSchema, await readJsonObject(request));
       if (!parsed.success) {
         throw new HttpError(
           400,
-          "task creation requires a nonempty title and optional string description and requestId",
+          "request creation requires a nonempty title and optional string description and requestId",
         );
       }
-      return runtime.createTask(parsed.data);
-    }
-    case "update_task": {
-      const id = decodeId(mutation.encodedTaskId, "task");
-      const parsed = safeParseWire(UpdateTaskRequestSchema, await readJsonObject(request));
-      if (!parsed.success) {
-        throw new HttpError(
-          400,
-          "task update requires at least one valid title, description, status, or result field",
-        );
-      }
-      try {
-        const record = await runtime.updateTask(id, parsed.data);
-        if (record === undefined) {
-          throw new HttpError(404, `unknown task: ${id}`);
-        }
-        return record;
-      } catch (error) {
-        if (error instanceof TxtbxValidationError) {
-          throw new HttpError(400, error.message);
-        }
-        throw error;
-      }
+      return runtime.createRequest(parsed.data);
     }
     case "run": {
       const parsed = safeParseWire(RunRequestSchema, await readJsonObject(request));

@@ -97,6 +97,21 @@ export const PrincipalSchema = readonlyOutput(
 );
 export type Principal = z.infer<typeof PrincipalSchema>;
 
+export const REQUEST_STATUSES = ["open", "accepted", "declined"] as const;
+export const RequestStatusSchema = z.enum(REQUEST_STATUSES);
+export type RequestStatus = z.infer<typeof RequestStatusSchema>;
+
+export const RequestRecordSchema = readonlyObject({
+  id: z.string(),
+  title: nonblank,
+  description: z.string().optional(),
+  status: RequestStatusSchema,
+  statusReason: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type RequestRecord = z.infer<typeof RequestRecordSchema>;
+
 export const TASK_STATUSES = ["open", "in_progress", "done", "blocked", "cancelled"] as const;
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
@@ -106,6 +121,7 @@ export const TaskRecordSchema = readonlyObject({
   title: nonblank,
   description: z.string().optional(),
   status: TaskStatusSchema,
+  requestIds: z.array(nonblank),
   createdAt: z.string(),
   updatedAt: z.string(),
   result: z.string().optional(),
@@ -261,6 +277,7 @@ function recordsById<Entry extends z.ZodType>(entry: Entry) {
 
 export const TxtbxLedgerSchema = readonlyObject({
   version: z.literal(1),
+  requests: recordsById(RequestRecordSchema),
   tasks: recordsById(TaskRecordSchema),
   works: recordsById(WorkRecordSchema),
   approvals: recordsById(ApprovalRecordSchema),
@@ -269,6 +286,7 @@ export type TxtbxLedger = z.infer<typeof TxtbxLedgerSchema>;
 
 export const EMPTY_LEDGER: TxtbxLedger = {
   version: 1,
+  requests: {},
   tasks: {},
   works: {},
   approvals: {},
@@ -291,6 +309,7 @@ export const TimelineItemSchema = readonlyOutput(
       text: z.string(),
     }),
     z.object({ ...itemId, type: z.literal("run.aborted") }),
+    z.object({ ...itemId, type: z.literal("request"), record: RequestRecordSchema }),
     z.object({ ...itemId, type: z.literal("task"), record: TaskRecordSchema }),
     z.object({ ...itemId, type: z.literal("work"), record: WorkRecordSchema }),
     z.object({ ...itemId, type: z.literal("surface"), artifact: SurfaceArtifactSchema }),
@@ -409,22 +428,15 @@ export const ListProjectsResponseSchema = readonlyOutput(z.array(ProjectRecordSc
 export const CreateProjectRequestSchema = readonlyObject({ name: nonblank, root: nonblank });
 export type CreateProjectRequest = z.infer<typeof CreateProjectRequestSchema>;
 
-export const CreateTaskRequestSchema = readonlyObject({
+export const CreateRequestRequestSchema = readonlyObject({
   title: nonblank,
   description: z.string().optional(),
   requestId: z.string().optional(),
 });
-export type CreateTaskRequest = z.infer<typeof CreateTaskRequestSchema>;
+export type CreateRequestRequest = z.infer<typeof CreateRequestRequestSchema>;
 
-export const UpdateTaskRequestSchema = readonlyObject({
-  title: nonblank.optional(),
-  description: z.string().optional(),
-  status: TaskStatusSchema.optional(),
-  result: z.string().optional(),
-}).refine((changes) => Object.values(changes).some((value) => value !== undefined), {
-  message: "At least one task update field is required",
-});
-export type UpdateTaskRequest = z.infer<typeof UpdateTaskRequestSchema>;
+export const CreateRequestResponseSchema = RequestRecordSchema;
+export const ListRequestsResponseSchema = readonlyOutput(z.array(RequestRecordSchema));
 
 export const RunRequestSchema = readonlyObject({
   prompt: nonblank,

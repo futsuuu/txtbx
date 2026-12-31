@@ -39,9 +39,9 @@ export const RunRequestsDoc = defineDoc<Record<string, string>>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 32,
 });
 
-// Bind client request IDs to tasks in the same commit that admits their notices.
-export const TaskRequestsDoc = defineDoc<Record<string, string>>({
-  kind: "txtbx.task-requests",
+// Bind creation keys to requests in the same commit that admits their notices.
+export const RequestCreationKeysDoc = defineDoc<Record<string, string>>({
+  kind: "txtbx.request-creation-keys",
   version: 1,
   scope: "conversation",
   history: "latest",

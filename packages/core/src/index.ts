@@ -113,7 +113,7 @@ export function formatWorkerWorkPrompt(work: WorkerWork): string {
   return [
     "You are a txtbx worker. Complete only the work described below.",
     "Do not delegate to another agent. Do not ask the user questions; report blockers instead.",
-    `Available tool capabilities: ${work.capabilities.join(", ") || "(none)"}.`,
+    `Granted coding capabilities: ${work.capabilities.join(", ") || "(none)"}.`,
     "",
     "## Objective",
     work.objective,
@@ -256,8 +256,8 @@ export type CapabilityDecisionContext = {
 };
 
 /**
- * The orchestrator does not execute file or shell tools. Workers receive
- * only the capabilities named in their work. Surfaces never receive ambient
+ * The orchestrator does not execute file or shell tools. Worker coding
+ * capabilities must be granted for the work. Surfaces never receive ambient
  * authority: a binding names one capability, and mutations pass policy here
  * before any adapter executes them.
  */
@@ -305,6 +305,8 @@ export function decideCapability(
 
   if (invocation.principal.kind === "orchestrator") {
     return [
+      "txtbx.requests.list",
+      "txtbx.request.update",
       "txtbx.task.create",
       "txtbx.task.update",
       "txtbx.tasks.list",
@@ -314,6 +316,10 @@ export function decideCapability(
     ].includes(capability)
       ? { kind: "allow", reason: "orchestrator capability is allowlisted" }
       : { kind: "deny", reason: "orchestrator capability is not allowlisted" };
+  }
+
+  if (invocation.principal.kind === "worker" && capability === "txtbx.request.create") {
+    return { kind: "allow", reason: "workers may file requests" };
   }
 
   return invocation.principal.kind === "system"

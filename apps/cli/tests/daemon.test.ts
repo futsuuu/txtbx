@@ -15,14 +15,15 @@ import { createSurfaceArtifact, DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
 import {
   ApprovalRecordSchema,
   CapabilityResultSchema,
+  CreateRequestResponseSchema,
   ErrorResponseSchema,
   HealthResponseSchema,
+  ListRequestsResponseSchema,
   parseWire,
   ProjectRecordSchema,
   RunStateSchema,
   TextClearSchema,
   TextDeltaSchema,
-  TaskRecordSchema,
   TimelinePageSchema,
   TimelineSnapshotSchema,
   TxtbxAbortResultSchema,
@@ -35,6 +36,7 @@ import type { CapabilityPolicy, JsonObject, SurfaceArtifactInput } from "@txtbx/
 import {
   createMemoryStorage,
   createScriptedDemoModels,
+  CREATE_TASK_TOOL,
   DELEGATE_WORKER_TOOL,
   DEMO_MODEL,
   openNodeSqliteStorage,
@@ -123,16 +125,73 @@ describe("txtbx daemon", () => {
     expect(await runtime.inspect()).toEqual(before);
   });
 
-  it("creates, lists, and patches durable tasks, and queues notices as regular run inputs", async ({
+  it("validates request creation and exposes no external task mutation or request update", async ({
     onTestFinished,
   }) => {
-    const directory = await mkdtemp(join(tmpdir(), "txtbx-tasks-api-"));
+    const { projectUrl, runtime } = await openDaemon(onTestFinished);
+    await expectHttpError(post(projectUrl, "/requests", { title: " " }), 400, /nonempty title/);
+    await expectHttpError(
+      post(projectUrl, "/requests", { title: "Invalid ID", requestId: 42 }),
+      400,
+      /requestId/,
+    );
+    await expectHttpError(
+      post(projectUrl, "/requests", { title: "Not admitted" }, { Origin: "https://other.example" }),
+      403,
+      /untrusted write origin/,
+    );
+    await expectHttpError(
+      post(projectUrl, "/tasks", { title: "Not a task" }),
+      404,
+      /unknown endpoint/,
+    );
+    for (const path of ["/tasks/task-1", "/requests/request-1"]) {
+      await expectHttpError(
+        fetch(`${projectUrl}${path}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "open" }),
+        }),
+        404,
+        /unknown endpoint/,
+      );
+    }
+    expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
+    expect(await runtime.listRequests()).toEqual([]);
+  });
+
+  it("lists tasks created by the orchestrator", async ({ onTestFinished }) => {
+    const { projectUrl } = await openDaemon(
+      onTestFinished,
+      undefined,
+      undefined,
+      longResponseModels([
+        fauxAssistantMessage(fauxToolCall(CREATE_TASK_TOOL, { title: "Ship it" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("Recorded"),
+      ]),
+    );
+    const run = await post(projectUrl, "/run", { prompt: "Add a task" });
+    const result = parseWire(TxtbxRunResultSchema, await run.json());
+    const response = await fetch(`${projectUrl}/tasks`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(Object.values(result.ledger.tasks));
+    expect(Object.values(result.ledger.tasks)).toMatchObject([
+      { title: "Ship it", requestIds: [] },
+    ]);
+  });
+
+  it("creates and lists durable requests, admitting each notice once without waiting for the model", async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-requests-api-"));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const database = join(directory, "state.sqlite");
     const noticeStarted = latch();
     const finishNotice = latch();
     let noticeText = "";
-    const { daemon, project, projectUrl, runtime, close } = await openDaemon(
+    const { projectUrl, runtime, close } = await openDaemon(
       onTestFinished,
       undefined,
       await openNodeSqliteStorage(database),
@@ -148,38 +207,22 @@ describe("txtbx daemon", () => {
         fauxAssistantMessage("Second notice handled"),
       ]),
     );
-    const patch = (id: string, body: object, headers = {}) =>
-      fetch(`${projectUrl}/tasks/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify(body),
-      });
     const events = await openEvents(projectUrl, onTestFinished);
-    expect(parseWire(TimelineSnapshotSchema, (await events()).data).ledger.tasks).toEqual({});
-    await expectHttpError(post(projectUrl, "/tasks", { title: " " }), 400, /nonempty title/);
-    await expectHttpError(
-      post(projectUrl, "/tasks", { title: "Invalid ID", requestId: 42 }),
-      400,
-      /requestId/,
-    );
-    await expectHttpError(
-      post(projectUrl, "/tasks", { title: "Not admitted" }, { Origin: "https://other.example" }),
-      403,
-      /untrusted write origin/,
-    );
-    await expectHttpError(patch("constructor", { status: "blocked" }), 404, /unknown task/);
+    expect(parseWire(TimelineSnapshotSchema, (await events()).data).ledger.requests).toEqual({});
 
     try {
       const submission = {
         title: "  Deliver report  ",
         description: "Initial outline",
         requestId: "deliver-report",
+        status: "accepted",
       };
-      const send = () => post(projectUrl, "/tasks", submission);
+      const send = () => post(projectUrl, "/requests", submission);
       const [creation, retry] = await Promise.all([send(), send()]);
       expect(creation.status).toBe(201);
       expect(retry.status).toBe(201);
-      const created = parseWire(TaskRecordSchema, await creation.json());
+      const created = parseWire(CreateRequestResponseSchema, await creation.json());
+      expect(created.id).toMatch(/^request-[0-9a-f-]{36}$/);
       expect(await retry.json()).toEqual(created);
       expect(created).toMatchObject({
         title: "Deliver report",
@@ -189,109 +232,62 @@ describe("txtbx daemon", () => {
       });
       await noticeStarted.promise;
       expect(noticeText).toContain(created.id);
-      const added = { type: "task", itemId: created.id, record: created };
+      expect(noticeText).toContain("list_requests");
+      expect(noticeText).not.toMatch(/Deliver report|Initial outline/);
+      const added = { type: "request", itemId: created.id, record: created };
       expect(await nextDurableEvent(events)).toMatchObject({
         event: "timeline",
         data: eventWithItem(added),
       });
 
-      const secondResponse = await post(projectUrl, "/tasks", { title: "Follow-up task" });
+      const secondResponse = await post(projectUrl, "/requests", { title: "Follow-up request" });
       expect(secondResponse.status).toBe(201);
-      const second = parseWire(TaskRecordSchema, await secondResponse.json());
+      const second = parseWire(CreateRequestResponseSchema, await secondResponse.json());
       expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
       expect(await nextDurableEvent(events)).toMatchObject({
-        data: eventWithItem({ type: "task", itemId: second.id }),
+        data: eventWithItem({ type: "request", itemId: second.id }),
       });
-      await expectHttpError(patch(created.id, { result: "Not done yet" }), 400, /only done tasks/);
-      await expectHttpError(patch(created.id, { status: "unknown" }), 400, /valid .*status/);
-      for (const body of [{}, { stats: "done" }]) {
-        await expectHttpError(patch(created.id, body), 400, /at least one valid/);
-      }
-      await expectHttpError(
-        patch(created.id, { status: "done" }, { Origin: "https://other.example" }),
-        403,
-        /untrusted write origin/,
-      );
-      const changes = {
-        title: "Report delivered",
-        description: "Final outline",
-        status: "done",
-        result: "Sent the report",
-      };
-      const updatedResponse = await patch(created.id, changes);
-      expect(updatedResponse.status).toBe(200);
-      const updated = parseWire(TaskRecordSchema, await updatedResponse.json());
-      expect(updated).toMatchObject({ ...changes, id: created.id, createdAt: created.createdAt });
-      expect(await nextDurableEvent(events)).toMatchObject({
-        data: eventWithItem({ ...added, record: updated }),
-      });
-      const reopenedTask = parseWire(
-        TaskRecordSchema,
-        await (await patch(created.id, { status: "in_progress" })).json(),
-      );
-      expect(reopenedTask).not.toHaveProperty("result");
-      expect(reopenedTask.status).toBe("in_progress");
-      expect(await (await fetch(`${projectUrl}/tasks`)).json()).toEqual([reopenedTask, second]);
-      const remote = await runCli(process.execPath, [
-        cliPath,
-        "tasks",
-        "--daemon-url",
-        daemon.url,
-        "--project",
-        project.id,
-        "--json",
-      ]);
-      expect(JSON.parse(remote.stdout)).toEqual([reopenedTask, second]);
-      const expectedTasks = { [created.id]: reopenedTask, [second.id]: second };
+      const list = await fetch(`${projectUrl}/requests`);
+      expect(list.status).toBe(200);
+      expect(parseWire(ListRequestsResponseSchema, await list.json())).toEqual([created, second]);
+      const expectedRequests = { [created.id]: created, [second.id]: second };
       const snapshot = await fetch(`${projectUrl}/snapshot`);
-      expect(parseWire(TxtbxInspectionSchema, await snapshot.json()).ledger.tasks).toEqual(
-        expectedTasks,
+      expect(parseWire(TxtbxInspectionSchema, await snapshot.json()).ledger.requests).toEqual(
+        expectedRequests,
       );
 
       finishNotice.resolve();
       await expect.poll(() => runtime.runState()).toEqual({ active: false, queued: 0 });
       expect((await runtime.timeline.page())?.events.map(({ item }) => item.type)).toEqual([
-        "task",
-        "task",
-        "task",
-        "task",
+        "request",
+        "request",
         "orchestrator.message",
         "orchestrator.message",
       ]);
       await close();
-
-      const local = await runCli(
-        process.execPath,
-        [cliPath, "inspect", "--fake", "--db", database],
-        {
-          env: { ...process.env, TXTBX_DAEMON_URL: undefined },
-        },
-      );
-      expect(local.stdout).toContain("tasks: 2");
-      expect(local.stdout).toContain(`${created.id}: Report delivered (in_progress)`);
       const restarted = await openDaemon(
         onTestFinished,
         undefined,
         await openNodeSqliteStorage(database),
       );
-      const restartedRetry = await post(restarted.projectUrl, "/tasks", submission);
+      const restartedRetry = await post(restarted.projectUrl, "/requests", submission);
       expect(restartedRetry.status).toBe(201);
-      expect(await restartedRetry.json()).toEqual(reopenedTask);
+      expect(await restartedRetry.json()).toEqual(created);
       expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 0 });
       const restartedEvents = await openEvents(restarted.projectUrl, onTestFinished);
       const restartedSnapshot = parseWire(TimelineSnapshotSchema, (await restartedEvents()).data);
-      expect(restartedSnapshot.ledger.tasks).toEqual(expectedTasks);
+      expect(restartedSnapshot.ledger.requests).toEqual(expectedRequests);
       expect(
         restartedSnapshot.timeline.events
           .map(({ item }) => item)
-          .filter((item) => item.type === "task" && item.itemId === created.id),
-      ).toEqual([added, { ...added, record: updated }, { ...added, record: reopenedTask }]);
+          .filter((item) => item.type === "request" && item.itemId === created.id),
+      ).toEqual([added]);
     } finally {
       finishNotice.resolve();
     }
   });
 
-  it("keeps a task notice queued across failure and restart until a new prompt arrives", async ({
+  it("keeps a request notice queued across failure and restart until a new prompt arrives", async ({
     onTestFinished,
   }) => {
     const directory = await mkdtemp(join(tmpdir(), "txtbx-pending-notice-"));
@@ -312,13 +308,13 @@ describe("txtbx daemon", () => {
       ]),
     );
     const firstRun = post(projectUrl, "/run", { prompt: "Run before the notice" });
-    const submission = { title: "Pending task", requestId: "pending-task" };
-    let taskId: string;
+    const submission = { title: "Pending request", requestId: "pending-request" };
+    let requestId: string;
     try {
       await runStarted.promise;
-      const creation = await post(projectUrl, "/tasks", submission);
+      const creation = await post(projectUrl, "/requests", submission);
       expect(creation.status).toBe(201);
-      taskId = parseWire(TaskRecordSchema, await creation.json()).id;
+      requestId = parseWire(CreateRequestResponseSchema, await creation.json()).id;
       expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
     } finally {
       failRun.resolve();
@@ -340,7 +336,7 @@ describe("txtbx daemon", () => {
               (message) =>
                 message.role === "user" &&
                 typeof message.content === "string" &&
-                message.content.includes(taskId),
+                message.content.includes(requestId),
             ),
           ).toHaveLength(1);
           return fauxAssistantMessage("Notice handled after restart");
@@ -348,10 +344,12 @@ describe("txtbx daemon", () => {
         fauxAssistantMessage("New prompt handled"),
       ]),
     );
-    const retry = await post(restarted.projectUrl, "/tasks", submission);
-    expect(parseWire(TaskRecordSchema, await retry.json()).id).toBe(taskId);
+    const retry = await post(restarted.projectUrl, "/requests", submission);
+    expect(parseWire(CreateRequestResponseSchema, await retry.json()).id).toBe(requestId);
     expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 1 });
-    const nextRun = await post(restarted.projectUrl, "/run", { prompt: "Check the pending task" });
+    const nextRun = await post(restarted.projectUrl, "/run", {
+      prompt: "Check the pending request",
+    });
     expect(parseWire(TxtbxRunResultSchema, await nextRun.json())).toMatchObject({
       status: "done",
       answer: "New prompt handled",
@@ -1005,7 +1003,7 @@ describe("txtbx daemon", () => {
 
     const ledger = await invoke("ledger");
     assert(ledger.status === "completed");
-    expect(ledger.value).toEqual({ version: 1, tasks: {}, works: {}, approvals: {} });
+    expect(ledger.value).toEqual({ version: 1, requests: {}, tasks: {}, works: {}, approvals: {} });
     expect(await invoke("surfaces")).toMatchObject({ status: "completed", value: [surface] });
   });
 

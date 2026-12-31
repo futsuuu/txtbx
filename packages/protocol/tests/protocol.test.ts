@@ -2,10 +2,13 @@ import { describe, expect, it } from "vite-plus/test";
 import { ZodError } from "zod/v4";
 import {
   CapabilityResultSchema,
+  CreateRequestRequestSchema,
+  CreateRequestResponseSchema,
   EMPTY_LEDGER,
   InvokeRequestSchema,
   JsonObjectSchema,
   JsonValueSchema,
+  ListRequestsResponseSchema,
   parseWire,
   PrincipalSchema,
   RunRequestSchema,
@@ -25,11 +28,19 @@ import {
 
 const cursor = { logId: "a6a21666-3ef7-4920-b0a2-7f34da0209a7", seq: 7 };
 const at = "2027-01-01T00:00:00.000Z";
+const request = {
+  id: "request-06ab83c8-f000-4646-855b-4cdf4189b903",
+  title: "Explain the workspace",
+  status: "accepted",
+  createdAt: at,
+  updatedAt: at,
+};
 const task = {
   id: "task-1",
   title: "Learn about the workspace",
   description: "Identify the project",
   status: "done",
+  requestIds: [request.id],
   createdAt: at,
   updatedAt: at,
   result: "Identified the project",
@@ -93,6 +104,7 @@ const rootItems = [
   { itemId: "u1", type: "user.prompt", text: "Inspect the workspace" },
   { itemId: "c1", type: "orchestrator.message", text: "Done" },
   { itemId: "r1", type: "run.aborted" },
+  { itemId: request.id, type: "request", record: request },
   { itemId: task.id, type: "task", record: task },
   { itemId: "work-1", type: "work", record: workRecord },
   { itemId: "s1", type: "surface", artifact: surface },
@@ -144,7 +156,7 @@ function page(items: ReadonlyArray<unknown>) {
 
 describe("protocol constants", () => {
   it("starts with an empty versioned ledger", () => {
-    expect(EMPTY_LEDGER).toEqual({ version: 1, tasks: {}, works: {}, approvals: {} });
+    expect(EMPTY_LEDGER).toEqual({ version: 1, requests: {}, tasks: {}, works: {}, approvals: {} });
     expect(TOOL_CAPABILITIES).toEqual(["read", "write", "edit", "bash"]);
   });
 });
@@ -155,6 +167,22 @@ describe("principal wire schema", () => {
     const principal = { ...worker, workId: "work-1" };
     expect(parseWire(PrincipalSchema, principal)).toEqual(principal);
     expect(safeParseWire(PrincipalSchema, worker).success).toBe(false);
+  });
+});
+
+describe("request wire schemas", () => {
+  it("accepts creation fields but not a caller-supplied triage decision", () => {
+    const input = { title: "  Fix the icon  ", description: "It flickers", requestId: "icon" };
+    expect(parseWire(CreateRequestRequestSchema, { ...input, status: "accepted" })).toEqual(input);
+    expect(safeParseWire(CreateRequestRequestSchema, { title: "  " }).success).toBe(false);
+  });
+
+  it("parses mutation and list responses without treating completion as a status", () => {
+    expect(parseWire(CreateRequestResponseSchema, request)).toEqual(request);
+    expect(parseWire(ListRequestsResponseSchema, [request])).toEqual([request]);
+    expect(
+      safeParseWire(ListRequestsResponseSchema, [{ ...request, status: "done" }]).success,
+    ).toBe(false);
   });
 });
 
@@ -172,6 +200,7 @@ describe("ledger wire schemas", () => {
 
   it.each(["constructor", "prototype", "__proto__"])("rejects the ledger ID %s", (id) => {
     for (const [map, entry] of [
+      ["requests", request],
       ["tasks", task],
       ["works", workRecord],
       ["approvals", approval],
@@ -216,6 +245,7 @@ describe("timeline wire schemas", () => {
     const snapshot = {
       ledger: {
         version: 1,
+        requests: { [request.id]: request },
         tasks: { [task.id]: task },
         works: { "work-1": workRecord },
         approvals: { p1: approval },

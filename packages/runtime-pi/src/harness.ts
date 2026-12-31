@@ -35,11 +35,12 @@ import type {
   CapabilityInvocation,
   CapabilityPolicy,
   CapabilityResult,
-  CreateTaskRequest,
+  CreateRequestRequest,
   JsonObject,
   JsonValue,
   ModelRef,
   Principal,
+  RequestRecord,
   RunState,
   SurfaceArtifact,
   SurfaceArtifactInput,
@@ -53,7 +54,6 @@ import type {
   TxtbxInspection,
   TxtbxLedger,
   TxtbxRunResult,
-  UpdateTaskRequest,
   WorkerTimelineItem,
 } from "@txtbx/protocol";
 import {
@@ -61,7 +61,6 @@ import {
   LedgerDoc,
   RunRequestsDoc,
   SurfaceArtifactsDoc,
-  TaskRequestsDoc,
   WorkDoc,
 } from "./documents.ts";
 import {
@@ -70,13 +69,8 @@ import {
   createWorkerExtension,
 } from "./extensions.ts";
 import { ORCHESTRATOR_INSTRUCTIONS } from "./prompts.ts";
-import {
-  createTaskRecord,
-  listTaskRecords,
-  readTask,
-  saveTask,
-  updateTaskRecord,
-} from "./tasks.ts";
+import { admitRequest, listRequestRecords } from "./requests.ts";
+import { listTaskRecords } from "./tasks.ts";
 import {
   appendTimeline,
   invocationResultItem,
@@ -142,8 +136,8 @@ export interface TxtbxRuntime {
   runState(): Promise<RunState>;
   inspect(): Promise<TxtbxInspection>;
   listTasks(): Promise<Array<TaskRecord>>;
-  createTask(input: CreateTaskRequest): Promise<TaskRecord>;
-  updateTask(taskId: string, input: UpdateTaskRequest): Promise<TaskRecord | undefined>;
+  listRequests(): Promise<Array<RequestRecord>>;
+  createRequest(input: CreateRequestRequest): Promise<RequestRecord>;
   publishSurface(input: SurfaceArtifactInput, principal?: Principal): Promise<SurfaceArtifact>;
   invokeSurfaceCapability(invocation: CapabilityInvocation): Promise<CapabilityResult>;
   invokeSurfaceTool(
@@ -163,7 +157,15 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   const workerModel = options.workerModel ?? options.orchestratorModel;
   const now = options.now ?? (() => new Date());
 
-  const workerExtension = createWorkerExtension();
+  const rootState: { conversation?: Conversation } = {};
+  function rootConversation(): Conversation {
+    if (rootState.conversation === undefined) {
+      throw new Error("txtbx root is not open yet");
+    }
+    return rootState.conversation;
+  }
+
+  const workerExtension = createWorkerExtension({ rootConversation, now });
   const guardExtension = createCapabilityGuardExtension({ policy, rootCwd: cwd });
   const workerProvider = new PiDurableWorkerProvider({
     workerExtension,
@@ -174,14 +176,8 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     now,
   });
 
-  const rootState: { rootConversationId?: ConversationId } = {};
   const orchestratorExtension = createOrchestratorExtension({
-    rootConversationId: () => {
-      if (rootState.rootConversationId === undefined) {
-        throw new Error("txtbx root is not open yet");
-      }
-      return rootState.rootConversationId;
-    },
+    rootConversationId: () => rootConversation().id,
     cwd,
     workerModel,
     policy,
@@ -227,7 +223,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
 
   const readPartial = trackPartials(harness);
   const root = await harness.root(context, { agent: rootAgent });
-  rootState.rootConversationId = root.id;
+  rootState.conversation = root;
   const timeline = await openTimeline(harness, root, readPartial);
   // Finish a durable abort if the process stopped mid-cascade, then project
   // the outcome before a new run can replace the failure. A restart mark by
@@ -503,47 +499,16 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       return root.commit((tx) => listTaskRecords(tx, root.id), context);
     },
 
-    createTask(input) {
-      return admit(async () => {
-        await configureForInput();
-        return root.commit(async (tx) => {
-          const request =
-            input.requestId === undefined
-              ? undefined
-              : {
-                  key: `request:${input.requestId}`,
-                  tasksByRequest: await tx.doc(TaskRequestsDoc, root.id),
-                };
-          const existingId = request?.tasksByRequest[request.key];
-          if (existingId !== undefined) {
-            const existing = await readTask(tx, root.id, existingId);
-            if (existing === undefined) {
-              throw new Error(`missing task for creation request: ${existingId}`);
-            }
-            return existing;
-          }
-          const record = createTaskRecord(input, `task-${randomUUID()}`, now());
-          // Admission must precede table writes; both the notice and task become durable together.
-          await root.admit(tx, {
-            type: "input",
-            whenBusy: "followUp",
-            content: `New task added to the txtbx ledger: ${record.id}. Use list_tasks to read and manage it.`,
-            entry: { kind: "txtbx.task-created", data: { taskId: record.id } },
-          });
-          await saveTask(tx, root.id, record);
-          if (request !== undefined) {
-            request.tasksByRequest[request.key] = record.id;
-          }
-          return record;
-        }, context);
-      });
+    listRequests() {
+      return root.commit((tx) => listRequestRecords(tx, root.id), context);
     },
 
-    updateTask(taskId, input) {
-      return root.commit(
-        (tx) => updateTaskRecord(tx, root.id, taskId, input, now(), "user"),
-        context,
-      );
+    createRequest(input) {
+      return admit(async () => {
+        await configureForInput();
+        const creationKey = input.requestId === undefined ? undefined : `client:${input.requestId}`;
+        return root.commit((tx) => admitRequest(tx, root, input, now(), creationKey), context);
+      });
     },
 
     async publishSurface(input, principal = { kind: "system", id: "txtbx-host" }) {
