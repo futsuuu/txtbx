@@ -485,6 +485,108 @@ export type TxtbxInspection = z.infer<typeof TxtbxInspectionSchema>;
 export const HealthResponseSchema = readonlyObject({ ok: z.literal(true) });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
+export const AuthTypeSchema = z.enum(["api_key", "oauth"]);
+export type AuthType = z.infer<typeof AuthTypeSchema>;
+
+export const ProviderAuthStatusSchema = readonlyObject({
+  providerId: z.string(),
+  name: z.string(),
+  methods: readonlyOutput(
+    z.array(readonlyObject({ type: AuthTypeSchema, name: z.string(), login: z.boolean() })),
+  ),
+  stored: readonlyObject({ type: AuthTypeSchema }).optional(),
+  source: z.string().optional(),
+  configured: z.boolean(),
+  loginSessionId: z.string().optional(),
+});
+export type ProviderAuthStatus = z.infer<typeof ProviderAuthStatusSchema>;
+
+export const AuthStatusResponseSchema = readonlyObject({
+  providers: readonlyOutput(z.array(ProviderAuthStatusSchema)),
+});
+export type AuthStatusResponse = z.infer<typeof AuthStatusResponseSchema>;
+
+const loginPromptEntries = { id: z.string(), message: z.string() };
+export const LoginPromptSchema = readonlyOutput(
+  z.discriminatedUnion("type", [
+    z.object({
+      ...loginPromptEntries,
+      type: z.enum(["text", "secret", "manual_code"]),
+      placeholder: z.string().optional(),
+    }),
+    z.object({
+      ...loginPromptEntries,
+      type: z.literal("select"),
+      options: readonlyOutput(
+        z.array(
+          readonlyObject({ id: z.string(), label: z.string(), description: z.string().optional() }),
+        ),
+      ),
+      default: z.string().optional(),
+    }),
+  ]),
+);
+export type LoginPrompt = z.infer<typeof LoginPromptSchema>;
+
+export const LoginEventSchema = readonlyOutput(
+  z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("info"),
+      message: z.string(),
+      links: readonlyOutput(
+        z.array(readonlyObject({ url: z.string(), label: z.string().optional() })),
+      ).optional(),
+    }),
+    z.object({ type: z.literal("auth_url"), url: z.string(), instructions: z.string().optional() }),
+    z.object({
+      type: z.literal("device_code"),
+      userCode: z.string(),
+      verificationUri: z.string(),
+      verificationUriComplete: z.string().optional(),
+      openBrowserOnConfirm: z.boolean().optional(),
+      copyCodeOnConfirm: z.boolean().optional(),
+      intervalSeconds: z.number().optional(),
+      expiresInSeconds: z.number().optional(),
+    }),
+    z.object({ type: z.literal("progress"), message: z.string() }),
+  ]),
+);
+export type LoginEvent = z.infer<typeof LoginEventSchema>;
+
+export const LoginSessionSchema = readonlyObject({
+  id: z.string(),
+  providerId: z.string(),
+  type: AuthTypeSchema,
+  status: z.enum(["pending", "completed", "failed", "cancelled", "expired"]),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  prompt: LoginPromptSchema.optional(),
+  events: readonlyOutput(z.array(LoginEventSchema)),
+  error: z.string().optional(),
+});
+export type LoginSession = z.infer<typeof LoginSessionSchema>;
+
+export const StartLoginRequestSchema = readonlyObject({
+  providerId: nonblank,
+  type: AuthTypeSchema,
+});
+export type StartLoginRequest = z.infer<typeof StartLoginRequestSchema>;
+
+export const RespondLoginRequestSchema = readonlyObject({
+  promptId: z.string(),
+  value: z.string(),
+});
+export type RespondLoginRequest = z.infer<typeof RespondLoginRequestSchema>;
+
+export const LogoutRequestSchema = readonlyObject({ providerId: nonblank });
+export type LogoutRequest = z.infer<typeof LogoutRequestSchema>;
+
+export const LogoutResponseSchema = readonlyObject({
+  providerId: z.string(),
+  stored: z.literal(false),
+});
+export type LogoutResponse = z.infer<typeof LogoutResponseSchema>;
+
 export const ErrorResponseSchema = readonlyObject({
   error: z.string(),
   code: z.literal("legacy_prompt_unavailable").optional(),

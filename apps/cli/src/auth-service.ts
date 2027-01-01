@@ -1,0 +1,289 @@
+import { randomUUID } from "node:crypto";
+import type { AuthPrompt, CredentialStore, Models } from "@earendil-works/pi-ai";
+import { LoginEventSchema, LoginPromptSchema, parseWire, safeParseWire } from "@txtbx/protocol";
+import type {
+  AuthStatusResponse,
+  LoginEvent,
+  LoginPrompt,
+  LoginSession,
+  LogoutResponse,
+  ProviderAuthStatus,
+  RespondLoginRequest,
+  StartLoginRequest,
+} from "@txtbx/protocol";
+
+const LOGIN_TIMEOUT_MS = 10 * 60_000;
+const FINISHED_RETENTION_MS = 5 * 60_000;
+const MAX_LOGIN_EVENTS = 20;
+
+type FinishedStatus = Exclude<LoginSession["status"], "pending">;
+type PendingPrompt = { view: LoginPrompt; resolve: (value: string) => void; reject: () => void };
+type Session = {
+  id: string;
+  providerId: string;
+  type: LoginSession["type"];
+  status: LoginSession["status"];
+  createdAt: string;
+  expiresAt: string;
+  controller: AbortController;
+  events: Array<LoginEvent>;
+  prompt?: PendingPrompt;
+  promptSequence: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+// Only fixed, public messages are passed to the daemon's auth error handler.
+export class AuthServiceError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export class AuthService {
+  readonly #sessions = new Map<string, Session>();
+  readonly #pending = new Map<string, string>();
+  readonly #models: Models;
+  readonly #credentials: CredentialStore;
+  readonly #timeoutMs: number;
+  readonly #retentionMs: number;
+  #closed = false;
+
+  constructor(
+    models: Models,
+    credentials: CredentialStore,
+    { timeoutMs = LOGIN_TIMEOUT_MS, retentionMs = FINISHED_RETENTION_MS } = {},
+  ) {
+    this.#models = models;
+    this.#credentials = credentials;
+    this.#timeoutMs = timeoutMs;
+    this.#retentionMs = retentionMs;
+  }
+
+  async status(): Promise<AuthStatusResponse> {
+    const stored = new Map(
+      (await this.#credentials.list()).map(({ providerId, type }) => [providerId, type]),
+    );
+    const providers = await Promise.all(
+      this.#models
+        .getProviders()
+        .map(async ({ id: providerId, name, auth }): Promise<ProviderAuthStatus> => {
+          const methods: Array<ProviderAuthStatus["methods"][number]> = [];
+          if (auth.apiKey !== undefined) {
+            methods.push({
+              type: "api_key",
+              name: auth.apiKey.name,
+              login: typeof auth.apiKey.login === "function",
+            });
+          }
+          if (auth.oauth !== undefined) {
+            methods.push({
+              type: "oauth",
+              name: auth.oauth.name,
+              login: typeof auth.oauth.login === "function",
+            });
+          }
+          const checked = await this.#models.checkAuth(providerId).catch(() => undefined);
+          const type = stored.get(providerId);
+          const loginSessionId = this.#pending.get(providerId);
+          return {
+            providerId,
+            name,
+            methods,
+            configured: checked !== undefined,
+            ...(type === undefined ? {} : { stored: { type } }),
+            ...(checked?.source === undefined ? {} : { source: checked.source }),
+            ...(loginSessionId === undefined ? {} : { loginSessionId }),
+          };
+        }),
+    );
+    return { providers };
+  }
+
+  start({ providerId, type }: StartLoginRequest): LoginSession {
+    if (this.#closed) {
+      throw new AuthServiceError(503, "daemon is shutting down");
+    }
+    const provider = this.#models.getProvider(providerId);
+    if (provider === undefined) {
+      throw new AuthServiceError(404, "unknown provider");
+    }
+    const method = type === "api_key" ? provider.auth.apiKey : provider.auth.oauth;
+    if (typeof method?.login !== "function") {
+      throw new AuthServiceError(400, "provider does not support this login type");
+    }
+    this.#requireNoPendingLogin(providerId);
+    const now = Date.now();
+    const session: Session = {
+      id: randomUUID(),
+      providerId,
+      type,
+      status: "pending",
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + this.#timeoutMs).toISOString(),
+      controller: new AbortController(),
+      events: [],
+      promptSequence: 0,
+    };
+    this.#sessions.set(session.id, session);
+    this.#pending.set(providerId, session.id);
+    session.timer = setTimeout(() => this.#finish(session, "expired"), this.#timeoutMs).unref();
+    void this.#login(session);
+    return view(session);
+  }
+
+  get(id: string): LoginSession {
+    return view(this.#requireSession(id));
+  }
+
+  respond(id: string, { promptId, value }: RespondLoginRequest): LoginSession {
+    const session = this.#requireSession(id);
+    const prompt = session.prompt;
+    if (session.status !== "pending" || prompt === undefined || promptId !== prompt.view.id) {
+      throw new AuthServiceError(409, "prompt is not outstanding");
+    }
+    if (
+      prompt.view.type === "select" &&
+      !prompt.view.options.some((option) => option.id === value)
+    ) {
+      throw new AuthServiceError(400, "value must be a select option id");
+    }
+    prompt.resolve(value);
+    return view(session);
+  }
+
+  cancel(id: string): LoginSession {
+    const session = this.#requireSession(id);
+    this.#finish(session, "cancelled");
+    return view(session);
+  }
+
+  async logout(providerId: string): Promise<LogoutResponse> {
+    this.#requireNoPendingLogin(providerId);
+    if (
+      this.#models.getProvider(providerId) === undefined &&
+      !(await this.#credentials.list()).some((credential) => credential.providerId === providerId)
+    ) {
+      throw new AuthServiceError(404, "unknown provider");
+    }
+    await this.#models.logout(providerId);
+    return { providerId, stored: false };
+  }
+
+  close(): void {
+    this.#closed = true;
+    for (const session of this.#sessions.values()) {
+      this.#finish(session, "cancelled");
+      clearTimeout(session.timer);
+    }
+    this.#sessions.clear();
+  }
+
+  #requireSession(id: string): Session {
+    const session = this.#sessions.get(id);
+    if (session === undefined) {
+      throw new AuthServiceError(404, "unknown login session");
+    }
+    return session;
+  }
+
+  #requireNoPendingLogin(providerId: string): void {
+    if (this.#pending.has(providerId)) {
+      throw new AuthServiceError(409, "provider already has a pending login");
+    }
+  }
+
+  async #login(session: Session): Promise<void> {
+    try {
+      // Models persists the result; the credential never enters the session view.
+      await this.#models.login(
+        session.providerId,
+        session.type,
+        {
+          signal: session.controller.signal,
+          prompt: (prompt) => this.#prompt(session, prompt),
+          notify: (event) => {
+            if (session.status !== "pending") {
+              return;
+            }
+            // Keep only the provider's wire display fields, not arbitrary attached data.
+            const parsed = safeParseWire(LoginEventSchema, event);
+            if (parsed.success) {
+              session.events.push(parsed.data);
+              if (session.events.length > MAX_LOGIN_EVENTS) {
+                session.events.shift();
+              }
+            }
+          },
+        },
+        { agentName: "txtbx" },
+      );
+      this.#finish(session, "completed");
+    } catch {
+      this.#finish(session, "failed");
+    }
+  }
+
+  #prompt(session: Session, prompt: AuthPrompt): Promise<string> {
+    if (session.status !== "pending" || prompt.signal?.aborted) {
+      return Promise.reject(new Error("prompt aborted"));
+    }
+    if (session.prompt !== undefined) {
+      return Promise.reject(new Error("another prompt is outstanding"));
+    }
+    const promptView = parseWire(LoginPromptSchema, {
+      ...prompt,
+      id: String(++session.promptSequence),
+    });
+    return new Promise((resolve, reject) => {
+      function clearPrompt() {
+        prompt.signal?.removeEventListener("abort", abortPrompt);
+        delete session.prompt;
+      }
+      function abortPrompt() {
+        clearPrompt();
+        reject(new Error("prompt aborted"));
+      }
+      session.prompt = {
+        view: promptView,
+        resolve(value) {
+          clearPrompt();
+          resolve(value);
+        },
+        reject: abortPrompt,
+      };
+      prompt.signal?.addEventListener("abort", abortPrompt, { once: true });
+    });
+  }
+
+  #finish(session: Session, status: FinishedStatus): void {
+    if (session.status !== "pending") {
+      return;
+    }
+    clearTimeout(session.timer);
+    session.status = status;
+    this.#pending.delete(session.providerId);
+    session.prompt?.reject();
+    if (status === "cancelled" || status === "expired") {
+      session.controller.abort();
+    }
+    session.expiresAt = new Date(Date.now() + this.#retentionMs).toISOString();
+    session.timer = setTimeout(() => this.#sessions.delete(session.id), this.#retentionMs).unref();
+  }
+}
+
+function view(session: Session): LoginSession {
+  return {
+    id: session.id,
+    providerId: session.providerId,
+    type: session.type,
+    status: session.status,
+    createdAt: session.createdAt,
+    expiresAt: session.expiresAt,
+    ...(session.prompt === undefined ? {} : { prompt: session.prompt.view }),
+    events: [...session.events],
+    ...(session.status === "failed" ? { error: "login failed" } : {}),
+  };
+}

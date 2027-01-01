@@ -7,8 +7,11 @@ import {
   CreateRequestRequestSchema,
   InvokeRequestSchema,
   JsonObjectSchema,
+  LogoutRequestSchema,
+  RespondLoginRequestSchema,
   RunRequestSchema,
   safeParseWire,
+  StartLoginRequestSchema,
 } from "@txtbx/protocol";
 import type {
   ErrorResponse,
@@ -35,6 +38,8 @@ import {
   SurfaceToolLookupError,
 } from "@txtbx/runtime-pi";
 import type { ApprovalAction, TimelineLog, TxtbxRuntime } from "@txtbx/runtime-pi";
+import { AuthServiceError } from "./auth-service.ts";
+import type { AuthService } from "./auth-service.ts";
 import {
   openProjectRegistry,
   ProjectRegistrationError,
@@ -66,12 +71,14 @@ type EventData = {
 export async function startDaemon({
   stateDirectory,
   openRuntime,
+  auth,
   host = DEFAULT_DAEMON_HOST,
   port = DEFAULT_DAEMON_PORT,
   shutdownGraceMs = SHUTDOWN_GRACE_MS,
 }: {
   stateDirectory: string;
   openRuntime: (project: ProjectRecord, databasePath: string) => Promise<TxtbxRuntime>;
+  auth?: AuthService;
   host?: string;
   port?: number;
   shutdownGraceMs?: number;
@@ -110,6 +117,7 @@ export async function startDaemon({
   }
 
   async function shutdown() {
+    auth?.close();
     const drained = new Promise<void>((resolve, reject) => {
       // Bound the HTTP drain without cancelling durable work behind a response.
       const deadline = setTimeout(() => server.closeAllConnections(), shutdownGraceMs);
@@ -190,6 +198,7 @@ export async function startDaemon({
     const url = request.url ?? "";
     const path = url.split("?", 1)[0];
     const query = url.slice(path.length + 1);
+    const authPath = path === "/auth" || path.startsWith("/auth/");
     const [, encodedProjectId, projectPath = ""] = /^\/projects\/([^/]+)(\/.*)?$/.exec(path) ?? [];
     let status = 200;
     let json: string;
@@ -197,6 +206,9 @@ export async function startDaemon({
       let body: unknown;
       if (request.method === "GET" && path === "/health") {
         body = { ok: true } satisfies HealthResponse;
+      } else if (authPath && auth !== undefined) {
+        response.setHeader("Cache-Control", "no-store");
+        ({ body, status = 200 } = await handleAuthRequest(auth, path, request));
       } else if (request.method === "GET" && path === "/projects") {
         body = registry.list();
       } else if (request.method === "POST" && path === "/projects") {
@@ -229,9 +241,13 @@ export async function startDaemon({
     } catch (error) {
       let message: string;
       let code: ErrorResponse["code"];
-      if (error instanceof HttpError) {
+      if (error instanceof HttpError || (authPath && error instanceof AuthServiceError)) {
         status = error.status;
         message = error.message;
+      } else if (authPath) {
+        // Auth errors (including unexpected parse or storage failures) can carry secrets.
+        status = 500;
+        message = "internal daemon error";
       } else if (error instanceof ProjectRegistrationError) {
         status = 400;
         message = error.message;
@@ -500,6 +516,51 @@ export async function startDaemon({
   }
 }
 
+async function handleAuthRequest(
+  auth: AuthService,
+  path: string,
+  request: IncomingMessage,
+): Promise<{ body: object; status?: number }> {
+  const [, encodedId, action] = /^\/auth\/login\/([^/]+)(?:\/(respond|cancel))?$/.exec(path) ?? [];
+  if (request.method === "GET") {
+    if (path === "/auth") {
+      return { body: await auth.status() };
+    }
+    if (encodedId !== undefined && action === undefined) {
+      return { body: auth.get(decodeId(encodedId, "login session")) };
+    }
+  } else if (request.method === "POST") {
+    checkWriteOrigin(request);
+    if (path === "/auth/login") {
+      const parsed = safeParseWire(StartLoginRequestSchema, await readJsonObject(request));
+      if (!parsed.success) {
+        throw new HttpError(400, "login requires a providerId and auth type");
+      }
+      return { body: auth.start(parsed.data), status: 201 };
+    }
+    if (path === "/auth/logout") {
+      const parsed = safeParseWire(LogoutRequestSchema, await readJsonObject(request));
+      if (!parsed.success) {
+        throw new HttpError(400, "logout requires a providerId");
+      }
+      return { body: await auth.logout(parsed.data.providerId) };
+    }
+    if (encodedId !== undefined && action !== undefined) {
+      const id = decodeId(encodedId, "login session");
+      if (action === "respond") {
+        const parsed = safeParseWire(RespondLoginRequestSchema, await readJsonObject(request));
+        if (!parsed.success) {
+          throw new HttpError(400, "login response requires a promptId and string value");
+        }
+        return { body: auth.respond(id, parsed.data) };
+      }
+      request.resume();
+      return { body: auth.cancel(id) };
+    }
+  }
+  throw new HttpError(404, "unknown endpoint");
+}
+
 async function resolveTimeline(
   runtime: TxtbxRuntime,
   encodedWorkId: string | undefined,
@@ -643,7 +704,10 @@ async function readJsonObject(request: IncomingMessage): Promise<JsonObject> {
   return parsed.data;
 }
 
-function decodeId(encoded: string, kind: "approval" | "project" | "task" | "work"): string {
+function decodeId(
+  encoded: string,
+  kind: "approval" | "login session" | "project" | "task" | "work",
+): string {
   try {
     return decodeURIComponent(encoded);
   } catch (error) {
