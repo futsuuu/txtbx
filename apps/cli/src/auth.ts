@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { access, open, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
@@ -8,6 +8,13 @@ import type {
   CredentialInfo,
   CredentialStore,
 } from "@earendil-works/pi-ai";
+import {
+  ensurePrivateDirectory,
+  hasErrorCode,
+  openStateFile,
+  syncDirectory,
+  tightenDirectory,
+} from "./state-files.ts";
 
 type CredentialFile = Record<string, Credential>;
 
@@ -78,8 +85,16 @@ export class FileCredentialStore implements CredentialStore {
   async #readFile(): Promise<CredentialFile> {
     const credentials: CredentialFile = {};
     Object.setPrototypeOf(credentials, null);
+    const handle = await openStateFile(this.#path);
+    if (handle === undefined) {
+      return credentials;
+    }
     try {
-      const parsed: unknown = JSON.parse(await readFile(this.#path, "utf8"));
+      await tightenDirectory(dirname(this.#path));
+      if ((await handle.stat()).mode & 0o7177) {
+        await handle.chmod(0o600);
+      }
+      const parsed: unknown = JSON.parse(await handle.readFile("utf8"));
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
         return credentials;
       }
@@ -89,11 +104,8 @@ export class FileCredentialStore implements CredentialStore {
         }
       }
       return credentials;
-    } catch (error) {
-      if (isNotFound(error)) {
-        return credentials;
-      }
-      throw error;
+    } finally {
+      await handle.close();
     }
   }
 
@@ -102,28 +114,30 @@ export class FileCredentialStore implements CredentialStore {
     await rm(temporaryPath, { force: true });
     const handle = await open(temporaryPath, "wx", 0o600);
     try {
-      await handle.chmod(0o600);
-      await handle.writeFile(`${JSON.stringify(credentials, null, 2)}\n`);
-      await handle.sync();
-    } finally {
-      await handle.close();
+      try {
+        await handle.chmod(0o600);
+        await handle.writeFile(`${JSON.stringify(credentials, null, 2)}\n`);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(temporaryPath, this.#path);
+    } catch (error) {
+      await rm(temporaryPath, { force: true });
+      throw error;
     }
-    await rename(temporaryPath, this.#path);
+    await syncDirectory(dirname(this.#path));
   }
 
   async #withLock<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
-    const directory = dirname(this.#path);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    if (((await stat(directory)).mode & 0o777) !== 0o700) {
-      await chmod(directory, 0o700);
-    }
+    await ensurePrivateDirectory(dirname(this.#path));
     const lockPath = `${this.#path}.lock`;
     const deadline = Date.now() + 10_000;
     for (;;) {
       signal?.throwIfAborted();
       const handle = await open(lockPath, "wx", 0o600).catch((error: unknown) => {
-        if (!isAlreadyExists(error) || Date.now() >= deadline) {
+        if (!hasErrorCode(error, "EEXIST") || Date.now() >= deadline) {
           throw error;
         }
       });
@@ -156,14 +170,6 @@ export const nodeAuthContext: AuthContext = {
     }
   },
 };
-
-function isNotFound(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-function isAlreadyExists(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "EEXIST";
-}
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {

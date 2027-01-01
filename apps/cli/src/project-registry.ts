@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { open, readdir, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { ListProjectsResponseSchema, parseWire } from "@txtbx/protocol";
 import type { CreateProjectRequest, ProjectRecord } from "@txtbx/protocol";
+import { stateIsInsideRoot } from "./state-directory.ts";
+import { ensurePrivateDirectory, hasErrorCode, syncDirectory } from "./state-files.ts";
 
 export async function openProjectRegistry(directory: string) {
-  await mkdir(directory, { recursive: true });
+  await ensurePrivateDirectory(directory);
   const stateDirectory = await realpath(directory);
   const lockPath = join(stateDirectory, "daemon.lock");
   const lock = await open(lockPath, "wx").catch((error: unknown) => {
@@ -129,12 +131,7 @@ async function loadProjects(
 export class ProjectRegistrationError extends Error {}
 
 function checkStateOutsideRoot(stateDirectory: string, root: string): void {
-  const relativeState = relative(root, stateDirectory);
-  if (
-    !isAbsolute(relativeState) &&
-    relativeState !== ".." &&
-    !relativeState.startsWith(`..${sep}`)
-  ) {
+  if (stateIsInsideRoot(stateDirectory, root)) {
     throw new ProjectRegistrationError(
       `daemon state directory ${stateDirectory} must not be inside project root ${root}`,
     );
@@ -168,26 +165,4 @@ async function resolveDirectory(path: string): Promise<string | undefined> {
     }
   }
   return undefined;
-}
-
-async function syncDirectory(path: string): Promise<void> {
-  // Windows cannot open a directory with fs.open().
-  if (process.platform === "win32") {
-    return;
-  }
-  const directory = await open(path, "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
-}
-
-function hasErrorCode(error: unknown, ...codes: Array<string>): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    codes.includes(error.code)
-  );
 }

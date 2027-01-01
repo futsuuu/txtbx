@@ -47,8 +47,9 @@ Use **Refresh projects** to pick up registrations made elsewhere. CLI
 `project add` sends absolute roots unchanged and prefixes relative roots
 with the client's current directory; the daemon resolves symlinks and `..`.
 
-For a standalone daemon, run `vp run txtbx -- daemon`. The daemon's state
-directory must not be inside or equal to any registered root.
+For a standalone daemon, run `vp run txtbx -- daemon`. Use a state directory
+dedicated to txtbx; the daemon makes it private. It must not be inside or equal
+to any registered root, or the workspace root of a local real-model run.
 Only one daemon can own a state directory. If an unclean exit leaves
 `daemon.lock`, remove it only after confirming no daemon is using that
 state directory.

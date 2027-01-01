@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
 import {
   access,
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -252,14 +254,17 @@ it("locks the canonical state directory until the daemon shuts down", async ({
   const args = ["--port", "0", "--state-dir"];
   const first = await openCliDaemon([...args, stateDirectory]);
   onTestFinished(first.close);
+  expect((await stat(stateDirectory)).mode & 0o777).toBe(0o700);
   await symlink(stateDirectory, stateAlias, "dir");
   await expect(openCliDaemon([...args, stateAlias])).rejects.toThrow(
     `daemon state directory is already locked: ${join(stateDirectory, "daemon.lock")}`,
   );
   expect(await getJson(`${first.url}/health`)).toEqual({ ok: true });
   await first.close();
+  await chmod(stateDirectory, 0o755);
   const second = await openCliDaemon([...args, stateAlias]);
   onTestFinished(second.close);
+  expect((await stat(stateDirectory)).mode & 0o777).toBe(0o700);
   expect(await getJson(`${second.url}/health`)).toEqual({ ok: true });
 });
 
@@ -419,6 +424,33 @@ it("lists and adds projects from the CLI, and requires an explicit project for d
     stderr: expect.stringContaining("require --project <id>"),
   });
   expect(JSON.parse((await cli("tasks", "--project", project.id)).stdout)).toEqual([]);
+});
+
+it("rejects local credential state inside the workspace, including unresolved symlink descendants", async ({
+  onTestFinished,
+}) => {
+  const directory = await temporaryDirectory(onTestFinished);
+  const workspace = join(directory, "workspace");
+  const alias = join(directory, "alias");
+  await mkdir(workspace);
+  await symlink(workspace, alias, "dir");
+  for (const [cwd, stateDirectory] of [
+    [workspace, ".txtbx"],
+    [workspace, workspace],
+    [workspace, join(alias, "missing", "state")],
+    [alias, join(workspace, "missing")],
+  ]) {
+    await expect(
+      runCli(process.execPath, [cliPath, "inspect", "--cwd", cwd, "--state-dir", stateDirectory], {
+        cwd: workspace,
+        env: { ...process.env, TXTBX_DAEMON_URL: undefined },
+      }),
+    ).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining(`must be outside workspace ${workspace}`),
+    });
+  }
+  expect(await readdir(workspace)).toEqual([]);
 });
 
 async function temporaryDirectory(onFinish: (cleanup: () => Promise<void>) => void) {

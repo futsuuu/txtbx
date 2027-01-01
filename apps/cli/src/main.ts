@@ -28,7 +28,7 @@ import { AuthService } from "./auth-service.ts";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, startDaemon } from "./daemon.ts";
 import { createDaemonClient } from "./daemon-client.ts";
 import type { TxtbxClient } from "./daemon-client.ts";
-import { defaultStateDirectory } from "./state-directory.ts";
+import { canonicalPath, defaultStateDirectory, stateIsInsideRoot } from "./state-directory.ts";
 
 type Options = {
   command:
@@ -132,6 +132,18 @@ async function main(argv: Array<string>): Promise<number> {
   }
   if (options.projectId !== undefined) {
     throw new UsageError("--project requires --daemon-url or TXTBX_DAEMON_URL");
+  }
+
+  if (!options.fake) {
+    const [cwd, stateDirectory] = await Promise.all([
+      canonicalPath(options.cwd),
+      canonicalPath(options.stateDirectory),
+    ]);
+    if (stateIsInsideRoot(stateDirectory, cwd)) {
+      throw new UsageError(`state directory ${stateDirectory} must be outside workspace ${cwd}`);
+    }
+    options.cwd = cwd;
+    options.stateDirectory = stateDirectory;
   }
 
   const { models } = createCliModels(options);
