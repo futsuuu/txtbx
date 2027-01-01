@@ -214,7 +214,7 @@ export async function startDaemon({
       } else if (request.method === "GET" && path === "/projects") {
         body = registry.list();
       } else if (request.method === "POST" && path === "/projects") {
-        checkWriteOrigin(request);
+        checkOrigin(request);
         const parsed = safeParseWire(CreateProjectRequestSchema, await readJsonObject(request));
         if (!parsed.success) {
           throw new HttpError(400, "project creation requires a nonempty name and root");
@@ -299,7 +299,7 @@ export async function startDaemon({
   ): Promise<{ body: object; status?: number } | undefined> {
     const mutation = matchMutation(request.method, path);
     if (mutation !== undefined) {
-      checkWriteOrigin(request);
+      checkOrigin(request);
       const runtime = await runtimeFor(project);
       if (response.destroyed) {
         return;
@@ -525,6 +525,7 @@ async function handleAuthRequest(
 ): Promise<{ body: object; status?: number }> {
   const [, encodedId, action] = /^\/auth\/login\/([^/]+)(?:\/(respond|cancel))?$/.exec(path) ?? [];
   if (request.method === "GET") {
+    checkOrigin(request);
     if (path === "/auth") {
       return { body: await auth.status() };
     }
@@ -532,7 +533,7 @@ async function handleAuthRequest(
       return { body: auth.get(decodeId(encodedId, "login session")) };
     }
   } else if (request.method === "POST") {
-    checkWriteOrigin(request);
+    checkOrigin(request);
     if (path === "/auth/login") {
       const parsed = safeParseWire(StartLoginRequestSchema, await readJsonObject(request));
       if (!parsed.success) {
@@ -657,19 +658,21 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
   }
 }
 
-function checkWriteOrigin(request: IncomingMessage): void {
+function checkOrigin(request: IncomingMessage): void {
   const { origin, host, "sec-fetch-site": site } = request.headers;
+  const authRead = request.method === "GET";
   // Vite preserves the browser-facing Host. Only trust same-origin HTTP on
   // loopback names, not arbitrary Host values (including DNS rebinding names).
+  // Browser GETs may send fetch metadata without an Origin header.
+  const checkHost = origin !== undefined || (authRead && site !== undefined);
   if (
     (site !== undefined && site !== "same-origin") ||
-    (origin !== undefined &&
-      (host === undefined ||
-        !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host) ||
-        origin !== `http://${host}`))
+    (checkHost &&
+      (host === undefined || !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host))) ||
+    (origin !== undefined && origin !== `http://${host}`)
   ) {
     request.resume();
-    throw new HttpError(403, "untrusted write origin");
+    throw new HttpError(403, authRead ? "untrusted auth origin" : "untrusted write origin");
   }
 }
 

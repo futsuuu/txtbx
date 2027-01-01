@@ -143,15 +143,19 @@ and an optional `prompt` or generic `error`. Prompts have an `id`, `type`, and
 `message`, and may include a `placeholder` or select `options` and `default`.
 All routes that take a session ID return `404` for an unknown or purged session.
 Use the prompt ID when responding; poll again for the next prompt or a terminal
-status. Submitted values and stored credentials are not returned. Browser
-redirects are not caught by the daemon itself: flows can use their own loopback
+status. `secret` and `manual_code` replies are trimmed and return `400` if
+empty or if they contain ASCII control characters. Submitted values and
+stored credentials are not returned. Browser redirects are not caught by the
+daemon itself: flows can use their own loopback
 listener or offer a `manual_code` prompt to paste a code or redirect URL.
 
 A `pending` session can run for up to ten minutes. A `completed`, `failed`,
 `cancelled`, or `expired` session is retained for five minutes after finishing;
 `expiresAt` (ISO 8601) is the pending deadline or the finished session's purge
-time. Cancellation or expiry does not roll back a credential write already in
-progress. Auth POSTs use the daemon's existing write-origin check.
+time. Terminal sessions no longer expose `auth_url` or `device_code` events.
+Cancellation or expiry does not roll back a credential write already in
+progress. Auth GETs and POSTs check that browser requests are same-origin on
+loopback; native clients may omit browser headers.
 
 ## Packages
 

@@ -1,4 +1,6 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { get } from "node:http";
+import type { OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider } from "@earendil-works/pi-ai";
@@ -105,6 +107,17 @@ function post(url: string, body?: object, headers = {}) {
     method: "POST",
     headers: body === undefined ? headers : { "Content-Type": "application/json", ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+function getStatus(url: string, headers: OutgoingHttpHeaders): Promise<number | undefined> {
+  // Use HTTP directly: fetch can substitute the URL's Host for the supplied value.
+  return new Promise((resolve, reject) => {
+    get(url, { headers }, (response) => {
+      response.resume();
+      response.once("end", () => resolve(response.statusCode));
+      response.once("error", reject);
+    }).once("error", reject);
   });
 }
 
@@ -259,6 +272,8 @@ describe("daemon provider auth", () => {
       userCode: "display-code",
       verificationUri: "https://example.test/verify",
     } as const;
+    const info = { type: "info", message: "Use the browser" } as const;
+    const progress = { type: "progress", message: "Waiting for sign-in" } as const;
     const browserOptions = vi.fn<(...args: [Parameters<OAuthAuth["login"]>[1]]) => void>();
     models.setProvider(
       provider(
@@ -268,6 +283,8 @@ describe("daemon provider auth", () => {
           interaction.notify(authUrl);
           const display = { ...device, deviceCode: OAUTH.access };
           interaction.notify(display);
+          interaction.notify(info);
+          interaction.notify(progress);
           const method = await interaction.prompt(select);
           const code = await interaction.prompt(manual);
           if (method !== "manual" || code !== MANUAL_CODE) {
@@ -281,7 +298,7 @@ describe("daemon provider auth", () => {
     const started = await startLogin(url, "demo", "oauth");
     const sessionUrl = `${url}/auth/login/${started.id}`;
     expect(started).toMatchObject({ status: "pending", providerId: "demo", type: "oauth" });
-    expect(started.events).toEqual([authUrl, device]);
+    expect(started.events).toEqual([authUrl, device, info, progress]);
     expect(browserOptions).toHaveBeenCalledWith({
       agentName: "txtbx",
       getDeviceId: expect.any(Function),
@@ -307,11 +324,19 @@ describe("daemon provider auth", () => {
     await vi.waitFor(async () => {
       expect((await readSession(await fetch(sessionUrl))).prompt).toEqual({ ...manual, id: "2" });
     });
-    await readSession(await post(`${sessionUrl}/respond`, { promptId: "2", value: MANUAL_CODE }));
+    await expectStatus(post(`${sessionUrl}/respond`, { promptId: "2", value: " " }), 400);
+    await expectStatus(
+      post(`${sessionUrl}/respond`, { promptId: "2", value: `x\u007f${MANUAL_CODE}` }),
+      400,
+    );
+    await readSession(
+      await post(`${sessionUrl}/respond`, { promptId: "2", value: ` ${MANUAL_CODE}\n` }),
+    );
     await vi.waitFor(async () => {
       const view = await readSession(await fetch(sessionUrl));
       expect(view.status).toBe("completed");
       expect(view.prompt).toBeUndefined();
+      expect(view.events).toEqual([info, progress]);
     });
     expect(await credentials.read("demo")).toEqual(OAUTH);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
@@ -326,6 +351,58 @@ describe("daemon provider auth", () => {
     expect(await readPublicBody(logout)).toEqual({ providerId: "demo", stored: false });
     expect(await credentials.read("demo")).toBeUndefined();
     expect((await readAuth(url)).providers[0]).not.toHaveProperty("stored");
+  });
+
+  it("rejects blank or multiline secrets without replacing a credential and trims valid replies", async ({
+    onTestFinished,
+  }) => {
+    const { url, models, credentials } = await openDaemon(onTestFinished);
+    models.setProvider(provider("demo", keyLogin(promptKey)));
+    const original = { type: "api_key", key: "original" } as const;
+    await credentials.modify("demo", async () => original);
+    const started = await startLogin(url, "demo");
+    const sessionUrl = `${url}/auth/login/${started.id}`;
+    for (const value of ["", " \t\n", `${API_KEY}\nextra`]) {
+      await expectStatus(post(`${sessionUrl}/respond`, { promptId: "1", value }), 400);
+      expect(await credentials.read("demo")).toEqual(original);
+      expect((await readSession(await fetch(sessionUrl))).prompt).toEqual(started.prompt);
+    }
+    await readSession(
+      await post(`${sessionUrl}/respond`, { promptId: "1", value: ` \t${API_KEY}\r\n` }),
+    );
+    await vi.waitFor(async () => {
+      expect((await readSession(await fetch(sessionUrl))).status).toBe("completed");
+    });
+    expect(await credentials.read("demo")).toEqual({ type: "api_key", key: API_KEY });
+  });
+
+  it("checks the origin and browser-facing host of both auth reads", async ({ onTestFinished }) => {
+    const { url, models } = await openDaemon(onTestFinished);
+    models.setProvider(provider("demo", keyLogin(promptKey)));
+    const started = await startLogin(url, "demo");
+    for (const path of ["/auth", `/auth/login/${started.id}`]) {
+      const endpoint = `${url}${path}`;
+      for (const headers of [
+        { Origin: "http://foreign.test" },
+        { Origin: "http://rebind.test", Host: "rebind.test" },
+        { Host: "rebind.test", "Sec-Fetch-Site": "same-origin" },
+        { "Sec-Fetch-Site": "cross-site" },
+      ]) {
+        expect(await getStatus(endpoint, headers)).toBe(403);
+      }
+      for (const headers of [
+        {},
+        { Origin: url, "Sec-Fetch-Site": "same-origin" },
+        { Host: "localhost:5173", "Sec-Fetch-Site": "same-origin" },
+        {
+          Host: "localhost:5173",
+          Origin: "http://localhost:5173",
+          "Sec-Fetch-Site": "same-origin",
+        },
+      ]) {
+        expect(await getStatus(endpoint, headers)).toBe(200);
+      }
+    }
   });
 
   it("admits one pending login per provider, handles cancel, and checks write origin", async ({

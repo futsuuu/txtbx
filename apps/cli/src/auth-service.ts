@@ -153,6 +153,16 @@ export class AuthService {
     ) {
       throw new AuthServiceError(400, "value must be a select option id");
     }
+    if (prompt.view.type === "secret" || prompt.view.type === "manual_code") {
+      value = value.trim();
+      // oxlint-disable-next-line no-control-regex
+      if (value.length === 0 || /[\u0000-\u001f\u007f]/.test(value)) {
+        throw new AuthServiceError(
+          400,
+          "login response must be nonempty and contain no control characters",
+        );
+      }
+    }
     prompt.resolve(value);
     return view(session);
   }
@@ -267,6 +277,9 @@ export class AuthService {
     }
     clearTimeout(session.timer);
     session.status = status;
+    session.events = session.events.filter(
+      ({ type }) => type !== "auth_url" && type !== "device_code",
+    );
     this.#pending.delete(session.providerId);
     session.prompt?.reject();
     if (status === "cancelled" || status === "expired") {
