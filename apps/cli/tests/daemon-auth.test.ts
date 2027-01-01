@@ -3,6 +3,7 @@ import { get } from "node:http";
 import type { OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import type { ApiKeyAuth, AuthInteraction, OAuthAuth, ProviderAuth } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -560,26 +561,67 @@ describe("daemon provider auth", () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it("aborts pending prompts on shutdown without waiting for the provider to return", async ({
+  it("drains a login write already holding the credential lock on shutdown", async ({
     onTestFinished,
   }) => {
-    const { url, models, close, credentials } = await openDaemon(onTestFinished);
-    const stopped = vi.fn();
-    models.setProvider(
-      provider(
-        "demo",
-        keyLogin(async (interaction) => {
-          try {
-            await interaction.prompt(secret);
-          } catch {
-            stopped(interaction.signal.aborted);
-          }
-          return new Promise(() => {});
-        }),
+    const { url, path, models, credentials, close } = await openDaemon(onTestFinished);
+    models.setProvider(provider("demo", keyLogin(promptKey)));
+    const startedWrite = latch();
+    const allowWrite = latch();
+    const modify = credentials.modify.bind(credentials);
+    vi.spyOn(credentials, "modify").mockImplementation((providerId, fn, options) =>
+      modify(
+        providerId,
+        async (current) => {
+          const next = await fn(current);
+          startedWrite.resolve();
+          await allowWrite.promise;
+          return next;
+        },
+        options,
       ),
     );
+    const started = await startLogin(url, "demo");
+    await readSession(
+      await post(`${url}/auth/login/${started.id}/respond`, { promptId: "1", value: API_KEY }),
+    );
+    await startedWrite.promise;
+    const closed = vi.fn();
+    const closing = close().then(closed);
+    try {
+      await delay(30);
+      expect(closed).not.toHaveBeenCalled();
+      expect((await stat(`${path}.lock`)).isFile()).toBe(true);
+    } finally {
+      allowWrite.resolve();
+      await closing;
+    }
+    expect(await credentials.read("demo")).toEqual({ type: "api_key", key: API_KEY });
+    await expect(stat(`${path}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("aborts pending prompts on shutdown and bounds the wait for a stuck login", async ({
+    onTestFinished,
+  }) => {
+    const { url, models, close, credentials } = await openDaemon(onTestFinished, {
+      closeTimeoutMs: 25,
+    });
+    const stopped = vi.fn();
+    models.setProvider(provider("demo", keyLogin(promptKey)));
+    // Models normally races the provider's login against abort. Stall the call
+    // itself to exercise AuthService's separate shutdown deadline.
+    vi.spyOn(models, "login").mockImplementation(async (_providerId, _type, interaction) => {
+      try {
+        await interaction.prompt(secret);
+      } catch {
+        stopped(interaction.signal?.aborted);
+      }
+      return new Promise(() => {});
+    });
     expect((await startLogin(url, "demo")).prompt).toBeDefined();
-    await close();
+    expect(
+      await Promise.race([close().then(() => "closed"), delay(1000, "timeout", { ref: false })]),
+    ).toBe("closed");
     expect(stopped).toHaveBeenCalledWith(true);
     expect(await credentials.list()).toEqual([]);
   });

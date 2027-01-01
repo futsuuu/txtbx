@@ -119,7 +119,7 @@ export async function startDaemon({
   }
 
   async function shutdown() {
-    auth?.close();
+    const authDrained = auth?.close();
     const drained = new Promise<void>((resolve, reject) => {
       // Bound the HTTP drain without cancelling durable work behind a response.
       const deadline = setTimeout(() => server.closeAllConnections(), shutdownGraceMs);
@@ -139,6 +139,7 @@ export async function startDaemon({
       await drained;
     } finally {
       try {
+        await authDrained;
         await closeRuntimes();
       } finally {
         await registry.close();

@@ -14,6 +14,8 @@ import type {
 
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
 const FINISHED_RETENTION_MS = 5 * 60_000;
+// Allow local disk writes to finish without letting a stuck provider hold shutdown.
+const CLOSE_TIMEOUT_MS = 2000;
 const MAX_LOGIN_EVENTS = 20;
 
 type FinishedStatus = Exclude<LoginSession["status"], "pending">;
@@ -45,24 +47,32 @@ export class AuthServiceError extends Error {
 export class AuthService {
   readonly #sessions = new Map<string, Session>();
   readonly #pending = new Map<string, string>();
+  readonly #operations = new Set<Promise<unknown>>();
   readonly #models: Models;
   readonly #credentials: CredentialStore;
   readonly #installationId: string;
   readonly #timeoutMs: number;
   readonly #retentionMs: number;
+  readonly #closeTimeoutMs: number;
   #closed = false;
+  #closing?: Promise<void>;
 
   constructor(
     models: Models,
     credentials: CredentialStore,
     installationId: string,
-    { timeoutMs = LOGIN_TIMEOUT_MS, retentionMs = FINISHED_RETENTION_MS } = {},
+    {
+      timeoutMs = LOGIN_TIMEOUT_MS,
+      retentionMs = FINISHED_RETENTION_MS,
+      closeTimeoutMs = CLOSE_TIMEOUT_MS,
+    } = {},
   ) {
     this.#models = models;
     this.#credentials = credentials;
     this.#installationId = installationId;
     this.#timeoutMs = timeoutMs;
     this.#retentionMs = retentionMs;
+    this.#closeTimeoutMs = closeTimeoutMs;
   }
 
   async status(): Promise<AuthStatusResponse> {
@@ -106,9 +116,7 @@ export class AuthService {
   }
 
   start({ providerId, type }: StartLoginRequest): LoginSession {
-    if (this.#closed) {
-      throw new AuthServiceError(503, "daemon is shutting down");
-    }
+    this.#requireOpen();
     const provider = this.#models.getProvider(providerId);
     if (provider === undefined) {
       throw new AuthServiceError(404, "unknown provider");
@@ -133,7 +141,7 @@ export class AuthService {
     this.#sessions.set(session.id, session);
     this.#pending.set(providerId, session.id);
     session.timer = setTimeout(() => this.#finish(session, "expired"), this.#timeoutMs).unref();
-    void this.#login(session);
+    void this.#track(this.#login(session));
     return view(session);
   }
 
@@ -174,7 +182,12 @@ export class AuthService {
   }
 
   async logout(providerId: string): Promise<LogoutResponse> {
+    this.#requireOpen();
     this.#requireNoPendingLogin(providerId);
+    return this.#track(this.#logout(providerId));
+  }
+
+  async #logout(providerId: string): Promise<LogoutResponse> {
     if (
       this.#models.getProvider(providerId) === undefined &&
       !(await this.#credentials.list()).some((credential) => credential.providerId === providerId)
@@ -185,13 +198,42 @@ export class AuthService {
     return { providerId, stored: false };
   }
 
-  close(): void {
+  close(): Promise<void> {
+    return (this.#closing ??= this.#close());
+  }
+
+  async #close(): Promise<void> {
     this.#closed = true;
     for (const session of this.#sessions.values()) {
       this.#finish(session, "cancelled");
       clearTimeout(session.timer);
     }
     this.#sessions.clear();
+    if (this.#operations.size === 0) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.#closeTimeoutMs);
+    });
+    try {
+      await Promise.race([Promise.allSettled(this.#operations), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  #track<T>(operation: Promise<T>): Promise<T> {
+    this.#operations.add(operation);
+    const settled = () => this.#operations.delete(operation);
+    void operation.then(settled, settled);
+    return operation;
+  }
+
+  #requireOpen(): void {
+    if (this.#closed) {
+      throw new AuthServiceError(503, "daemon is shutting down");
+    }
   }
 
   #requireSession(id: string): Session {

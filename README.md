@@ -51,8 +51,8 @@ For a standalone daemon, run `vp run txtbx -- daemon`. Use a state directory
 dedicated to txtbx; the daemon makes it private. It must not be inside or equal
 to any registered root, or the workspace root of a local real-model run.
 Only one daemon can own a state directory. If an unclean exit leaves
-`daemon.lock`, remove it only after confirming no daemon is using that
-state directory.
+`daemon.lock` or `auth.json.lock`, remove the stale lock only after confirming
+no txtbx process is using that state directory.
 
 The daemon's model, thinking, read-only, and fake settings apply to all its
 projects. Both model roles default to `openai/gpt-6.2-sol`. `--model` and
