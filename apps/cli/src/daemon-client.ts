@@ -41,11 +41,13 @@ export function createDaemonClient(value: string) {
     async createProject(project: CreateProjectRequest) {
       return parseWire(ProjectRecordSchema, await request("projects", project));
     },
+    runMain(prompt: string, requestId?: string) {
+      return run("main", prompt, requestId);
+    },
     forProject(projectId: string): TxtbxClient {
       const path = `projects/${encodeURIComponent(projectId)}`;
       return {
-        run: (prompt, options) =>
-          request(`${path}/run`, { prompt, requestId: options?.requestId } satisfies RunRequest),
+        run: (prompt, options) => run(path, prompt, options?.requestId),
         abort: () => request(`${path}/abort`, {}),
         inspect: () => request(`${path}/snapshot`),
         listTasks: () => request(`${path}/tasks`),
@@ -56,6 +58,10 @@ export function createDaemonClient(value: string) {
       };
     },
   };
+
+  function run(path: string, prompt: string, requestId?: string): Promise<TxtbxRunResult> {
+    return request(`${path}/run`, { prompt, requestId } satisfies RunRequest);
+  }
 
   async function request<Result>(path: string, body?: object): Promise<Result> {
     const response = await fetch(

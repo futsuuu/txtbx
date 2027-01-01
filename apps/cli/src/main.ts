@@ -12,6 +12,7 @@ import type {
   JsonObject,
   ModelRef,
   ThinkingLevel,
+  TxtbxRunResult,
 } from "@txtbx/protocol";
 import {
   createScriptedDemoModels,
@@ -36,6 +37,7 @@ import { canonicalPath, defaultStateDirectory, stateIsInsideRoot } from "./state
 type Options = {
   command:
     | "run"
+    | "main"
     | "abort"
     | "inspect"
     | "invoke"
@@ -76,8 +78,11 @@ async function main(argv: Array<string>): Promise<number> {
     return 0;
   }
 
-  if (options.command === "run" && options.prompt.trim().length === 0) {
-    throw new UsageError("run requires a prompt");
+  if (
+    (options.command === "run" || options.command === "main") &&
+    options.prompt.trim().length === 0
+  ) {
+    throw new UsageError(`${options.command} requires a prompt`);
   }
   if (
     options.command === "invoke" &&
@@ -91,6 +96,17 @@ async function main(argv: Array<string>): Promise<number> {
   }
 
   const daemonUrl = options.daemonUrl ?? process.env.TXTBX_DAEMON_URL;
+  if (options.command === "main") {
+    if (daemonUrl === undefined) {
+      throw new UsageError("main requires --daemon-url or TXTBX_DAEMON_URL");
+    }
+    if (options.projectId !== undefined) {
+      throw new UsageError("main does not take --project");
+    }
+    const result = await createDaemonClient(daemonUrl).runMain(options.prompt, options.requestId);
+    printRunAnswer(result, options.json);
+    return result.status === "done" ? 0 : 1;
+  }
   if (daemonUrl !== undefined) {
     const client = createDaemonClient(daemonUrl);
     if (options.command === "projects") {
@@ -223,12 +239,8 @@ async function runClientCommand(
       options.prompt,
       options.requestId === undefined ? {} : { requestId: options.requestId },
     );
-    if (options.json) {
-      printJson(result);
-    } else {
-      process.stdout.write(
-        `${result.answer || `(${result.status}: ${result.reason ?? "no answer"})`}\n`,
-      );
+    printRunAnswer(result, options.json);
+    if (!options.json) {
       const workRecords = Object.values(result.ledger.works);
       const surfaces = Object.values(result.surfaces);
       process.stdout.write(
@@ -396,6 +408,7 @@ function parseOptions(argv: Array<string>): Options {
   const first = args[0];
   if (
     first === "run" ||
+    first === "main" ||
     first === "abort" ||
     first === "inspect" ||
     first === "invoke" ||
@@ -595,6 +608,16 @@ function formatModel(model: ModelRef): string {
   return `${model.provider}/${model.modelId}`;
 }
 
+function printRunAnswer(result: TxtbxRunResult, json: boolean): void {
+  if (json) {
+    printJson(result);
+  } else {
+    process.stdout.write(
+      `${result.answer || `(${result.status}: ${result.reason ?? "no answer"})`}\n`,
+    );
+  }
+}
+
 function printJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
@@ -604,6 +627,7 @@ function helpText(): string {
 
 Usage:
   txtbx run [options] <prompt>
+  txtbx main --daemon-url <url> [--json] [--request-id <id>] <prompt>
   txtbx abort --daemon-url <url> --project <id> [--json]
   txtbx inspect [options]
   txtbx tasks [options]

@@ -95,7 +95,7 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
   Use an absolute directory on the daemon host. Invalid or already registered
   roots return `400`.
 
-All runtime routes are relative to `/projects/<projectId>`. Unknown projects
+Project runtime routes are relative to `/projects/<projectId>`. Unknown projects
 return `404`; there are no unprefixed runtime routes.
 
 | Method | Routes                                                                                                           |

@@ -17,8 +17,8 @@ runtime spine (conversations, tasks, documents, recovery).
 - **Execution.** Pi Durable's `ExecutionEnv` is built per conversation from
   its cwd (`NodeExecutionEnv` for now).
 - **Daemon.** The daemon serves CLI and UI clients over HTTP and routes each
-  runtime request to the project in its URL. It makes no orchestration or
-  capability decisions.
+  runtime request to the conversation identified by its URL. It makes no
+  orchestration or capability decisions.
 
 ## Projects and runtime requests
 
@@ -64,6 +64,41 @@ Runtime paths below are relative to `/projects/<projectId>`.
   request row stands in for the notice in the UI. An abort can withdraw a
   notice without deleting the request. Retrying creation with the same key
   does not requeue a withdrawn notice.
+
+## Main chat
+
+The main chat is the cross-project entry point. It can list and register
+projects and list and file requests by project ID. It has no tools for task
+management, delegation, file or shell operations, or publishing surfaces.
+To hand off work, it files a request in the target project. That project's
+orchestrator receives the normal ID-only notice and owns any execution.
+Project notices are not forwarded to main chat.
+
+The conversation uses `main.sqlite` in the daemon state directory, which is
+also its cwd. The daemon opens it on first use if it is new and reopens an
+existing database at startup so queued turns can resume without an HTTP
+request. Shutdown closes its streams with the project streams and closes
+its runtime before the projects its tools might still open.
+
+Main-chat tools use the same registry as `GET /projects` and `POST /projects`.
+Registration checks the canonical root for duplicates and is not replayed
+automatically if interrupted: the model can check the registry before
+retrying. Request tools open the target runtime just as the project API
+does, which can resume that project's background activity. A request from
+main chat uses its durable tool task ID in a separate creation-key namespace
+in the target database. Replay returns the current record without admitting
+another notice.
+
+`GET /main/snapshot`, `POST /main/run`, `POST /main/abort`, and
+`GET /main/events` use the project conversation payloads, write protections,
+and SSE cursor rules. The ledger and surface index are empty where those
+fields occur in shared responses. Aborting main chat does not cancel project
+work or undo a request already filed. There are no project-only routes or
+separate timeline paging endpoint under `/main`.
+
+`txtbx main --daemon-url <url> <prompt>` submits a prompt without selecting
+a project. It also accepts `TXTBX_DAEMON_URL`, `--json`, and `--request-id`.
+There is no local main-chat mode.
 
 ## Timeline delivery
 
@@ -134,7 +169,7 @@ query bindings. An explicit query is logged even with `effect: "query"`.
 
 ## Roles
 
-Only the orchestrator changes request decisions (`list_requests` and
+Only the project orchestrator changes request decisions (`list_requests` and
 `update_request`) and manages tasks (`create_task`, `update_task`, and
 `list_tasks`). It assigns work with `delegate_worker` and publishes artifacts
 with `publish_surface`. Delegation returns `{workId, status: "started"}` and

@@ -432,6 +432,42 @@ it("lists and adds projects from the CLI, and requires an explicit project for d
   expect(JSON.parse((await cli("tasks", "--project", project.id)).stdout)).toEqual([]);
 });
 
+it("runs the main chat from the CLI without a project or local state", async ({
+  onTestFinished,
+}) => {
+  const directory = await temporaryDirectory(onTestFinished);
+  const state = join(directory, "state");
+  const workspace = join(directory, "workspace");
+  await mkdir(workspace);
+  const daemon = await openCliDaemon(["--fake", "--port", "0", "--state-dir", state]);
+  onTestFinished(daemon.close);
+  expect(await readdir(state)).toEqual(["daemon.lock"]);
+  const cli = (daemonUrl: string | undefined, ...args: Array<string>) =>
+    runCli(
+      process.execPath,
+      [cliPath, "main", "--json", ...args, "Which projects are registered?"],
+      {
+        cwd: workspace,
+        env: { ...process.env, TXTBX_DAEMON_URL: daemonUrl },
+      },
+    );
+  await expect(cli(undefined)).rejects.toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("main requires --daemon-url"),
+  });
+  await expect(cli(daemon.url, "--project", "not-for-main")).rejects.toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("main does not take --project"),
+  });
+  const result = parseWire(
+    TxtbxRunResultSchema,
+    JSON.parse((await cli(daemon.url, "--request-id", "main-cli")).stdout),
+  );
+  expect(result).toMatchObject({ status: "done", answer: "Demo project list:\n[]", surfaces: {} });
+  await access(join(state, "main.sqlite"));
+  expect(await readdir(workspace)).toEqual([]);
+});
+
 it("rejects local credential state inside the workspace, including unresolved symlink descendants", async ({
   onTestFinished,
 }) => {
