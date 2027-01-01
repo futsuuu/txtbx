@@ -2,8 +2,8 @@ import { once } from "node:events";
 import { access } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
 import {
-  CreateProjectRequestSchema,
   CreateRequestRequestSchema,
   InvokeRequestSchema,
   JsonObjectSchema,
@@ -37,7 +37,13 @@ import {
   RunRequestConflictError,
   SurfaceToolLookupError,
 } from "@txtbx/runtime-pi";
-import type { ApprovalAction, TimelineLog, TxtbxRuntime } from "@txtbx/runtime-pi";
+import type {
+  ApprovalAction,
+  MainChatProjects,
+  TimelineLog,
+  TxtbxConversation,
+  TxtbxRuntime,
+} from "@txtbx/runtime-pi";
 import { AuthServiceError } from "./auth-service.ts";
 import type { AuthService } from "./auth-service.ts";
 import {
@@ -53,7 +59,7 @@ const HEARTBEAT_MS = 15_000;
 const SHUTDOWN_GRACE_MS = 3000;
 
 type Mutation =
-  | { event: "run" | "invoke" | "abort" | "create_request" }
+  | { event: "invoke" | "create_request" }
   | { event: ApprovalAction; encodedApprovalId: string };
 type EventLog =
   | TimelineLog<TimelineItem, { ledger: TxtbxLedger }>
@@ -71,6 +77,7 @@ type EventData = {
 export async function startDaemon({
   stateDirectory,
   openRuntime,
+  openMainChat,
   openAuth,
   host = DEFAULT_DAEMON_HOST,
   port = DEFAULT_DAEMON_PORT,
@@ -78,12 +85,15 @@ export async function startDaemon({
 }: {
   stateDirectory: string;
   openRuntime: (project: ProjectRecord, databasePath: string) => Promise<TxtbxRuntime>;
+  openMainChat: (databasePath: string, projects: MainChatProjects) => Promise<TxtbxConversation>;
   openAuth?: () => AuthService | Promise<AuthService>;
   host?: string;
   port?: number;
   shutdownGraceMs?: number;
 }): Promise<{ url: string; loopback: boolean; close: () => Promise<void> }> {
   const registry = await openProjectRegistry(stateDirectory);
+  const mainDatabase = join(registry.stateDirectory, "main.sqlite");
+  let mainRuntime: Promise<TxtbxConversation> | undefined;
   const runtimes = new Map<string, Promise<TxtbxRuntime>>();
   const streams = new Set<ServerResponse>();
   let closing: Promise<void> | undefined;
@@ -105,8 +115,13 @@ export async function startDaemon({
       throw new Error("daemon did not bind a TCP address");
     }
     const urlHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
+    void recoverRuntime(mainDatabase, mainRuntimeFor, "main chat");
     for (const project of registry.list()) {
-      void recoverProject(project);
+      void recoverRuntime(
+        registry.databasePath(project.id),
+        () => runtimeFor(project),
+        `project ${project.id}`,
+      );
     }
     return {
       url: `http://${urlHost}:${address.port}`,
@@ -139,8 +154,11 @@ export async function startDaemon({
       await drained;
     } finally {
       try {
-        await authDrained;
-        await closeRuntimes();
+        try {
+          await authDrained;
+        } finally {
+          await closeRuntimes();
+        }
       } finally {
         await registry.close();
       }
@@ -148,12 +166,19 @@ export async function startDaemon({
   }
 
   async function closeRuntimes() {
-    const results = await Promise.allSettled(
-      [...runtimes.values()].map(async (opening) => {
-        const runtime = await opening.catch(() => undefined);
-        await runtime?.close();
-      }),
-    );
+    let results;
+    try {
+      const runtime = await mainRuntime?.catch(() => undefined);
+      await runtime?.close();
+    } finally {
+      // Main-chat tools can still open projects until their runtime closes.
+      results = await Promise.allSettled(
+        [...runtimes.values()].map(async (opening) => {
+          const runtime = await opening.catch(() => undefined);
+          await runtime?.close();
+        }),
+      );
+    }
     for (const result of results) {
       if (result.status === "rejected") {
         throw result.reason;
@@ -174,16 +199,48 @@ export async function startDaemon({
     return opening;
   }
 
-  async function recoverProject(project: ProjectRecord): Promise<void> {
+  function mainRuntimeFor(): Promise<TxtbxConversation> {
+    return (mainRuntime ??= openMainChat(mainDatabase, {
+      listProjects: registry.list,
+      createProject: (input) => registry.create(input),
+      async listRequests(projectId) {
+        return (await runtimeFor(requireProject(projectId))).listRequests();
+      },
+      async createRequest(projectId, input) {
+        return (await runtimeFor(requireProject(projectId))).createRequest(input, {
+          source: "main-chat",
+        });
+      },
+    }).catch((error: unknown) => {
+      mainRuntime = undefined;
+      throw error;
+    }));
+  }
+
+  function requireProject(projectId: string): ProjectRecord {
+    const project = registry.find(projectId);
+    if (project === undefined) {
+      throw new HttpError(404, `unknown project: ${projectId}`);
+    }
+    return project;
+  }
+
+  async function recoverRuntime(
+    databasePath: string,
+    open: () => Promise<TxtbxConversation>,
+    description: string,
+  ): Promise<void> {
     try {
-      await access(registry.databasePath(project.id));
+      await access(databasePath);
     } catch {
       return;
     }
     if (closing === undefined) {
-      await runtimeFor(project).catch((error: unknown) => {
-        console.error(`[txtbx daemon] Could not reopen project ${project.id}:`, error);
-      });
+      try {
+        await open();
+      } catch (error) {
+        console.error(`[txtbx daemon] Could not reopen ${description}:`, error);
+      }
     }
   }
 
@@ -216,25 +273,32 @@ export async function startDaemon({
         body = registry.list();
       } else if (request.method === "POST" && path === "/projects") {
         checkOrigin(request);
-        const parsed = safeParseWire(CreateProjectRequestSchema, await readJsonObject(request));
-        if (!parsed.success) {
-          throw new HttpError(400, "project creation requires a nonempty name and root");
-        }
+        const input = await readJsonObject(request);
         if (response.destroyed) {
           return;
         }
-        body = await registry.create(parsed.data);
+        body = await registry.create(input);
         status = 201;
       } else {
-        if (encodedProjectId === undefined) {
+        if (encodedProjectId === undefined && !path.startsWith("/main/")) {
           throw new HttpError(404, "unknown endpoint");
         }
-        const projectId = decodeId(encodedProjectId, "project");
-        const project = registry.find(projectId);
-        if (project === undefined) {
-          throw new HttpError(404, `unknown project: ${projectId}`);
-        }
-        const result = await handleProjectRequest(project, projectPath, query, request, response);
+        const result =
+          encodedProjectId === undefined
+            ? await handleConversationRequest(
+                mainRuntimeFor,
+                path.slice("/main".length),
+                query,
+                request,
+                response,
+              )
+            : await handleProjectRequest(
+                requireProject(decodeId(encodedProjectId, "project")),
+                projectPath,
+                query,
+                request,
+                response,
+              );
         if (result === undefined) {
           return;
         }
@@ -308,48 +372,82 @@ export async function startDaemon({
       const body = await handleMutation(runtime, request, mutation);
       return { body, status: mutation.event === "create_request" ? 201 : 200 };
     }
-    if (request.method !== "GET") {
-      throw new HttpError(404, "unknown endpoint");
+    if (request.method === "GET") {
+      if (path === "/tasks") {
+        return { body: await (await runtimeFor(project)).listTasks() };
+      }
+      if (path === "/requests") {
+        return { body: await (await runtimeFor(project)).listRequests() };
+      }
+      const [, encodedWorkId, kind] = /^\/works\/([^/]+)\/(events|timeline)$/.exec(path) ?? [];
+      if (encodedWorkId !== undefined && kind === "events") {
+        await openEventStream(request, response, query, async () => ({
+          log: await resolveWorkerTimeline(await runtimeFor(project), encodedWorkId),
+        }));
+        return;
+      }
+      if (path === "/timeline" || (encodedWorkId !== undefined && kind === "timeline")) {
+        const before = new URLSearchParams(query).get("before");
+        const cursor = before === null ? undefined : decodeCursor(before);
+        const runtime = await runtimeFor(project);
+        const log =
+          encodedWorkId === undefined
+            ? runtime.timeline
+            : await resolveWorkerTimeline(runtime, encodedWorkId);
+        const page = cursor === null ? undefined : await log.page(cursor);
+        if (page === undefined) {
+          throw new HttpError(400, "invalid timeline cursor");
+        }
+        return { body: page };
+      }
     }
-    if (path === "/tasks") {
-      return { body: await (await runtimeFor(project)).listTasks() };
+    return handleConversationRequest(() => runtimeFor(project), path, query, request, response);
+  }
+
+  async function handleConversationRequest(
+    open: () => Promise<TxtbxConversation>,
+    path: string,
+    query: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<{ body: object; status?: number } | undefined> {
+    if (request.method === "GET") {
+      if (path === "/snapshot") {
+        return { body: await (await open()).inspect() };
+      }
+      if (path === "/events") {
+        await openEventStream(request, response, query, async () => {
+          const runtime = await open();
+          return { log: runtime.timeline, runState: () => runtime.runState() };
+        });
+        return;
+      }
     }
-    if (path === "/requests") {
-      return { body: await (await runtimeFor(project)).listRequests() };
+    if (request.method === "POST" && (path === "/abort" || path === "/run")) {
+      checkOrigin(request);
+      const runtime = await open();
+      if (response.destroyed) {
+        return;
+      }
+      if (path === "/abort") {
+        request.resume();
+        return { body: await runtime.abort() };
+      }
+      const parsed = safeParseWire(RunRequestSchema, await readJsonObject(request));
+      if (!parsed.success) {
+        throw new HttpError(400, "run requires a nonempty prompt and optional string requestId");
+      }
+      const { prompt, requestId } = parsed.data;
+      return { body: await runtime.run(prompt, requestId === undefined ? {} : { requestId }) };
     }
-    if (path === "/snapshot") {
-      return { body: await (await runtimeFor(project)).inspect() };
-    }
-    const timelineRoute = matchTimeline(path);
-    if (timelineRoute === undefined) {
-      throw new HttpError(404, "unknown endpoint");
-    }
-    const params = new URLSearchParams(query);
-    if (timelineRoute.kind === "events") {
-      const since = request.headers["last-event-id"] ?? params.get("since");
-      await openEventStream(
-        project,
-        response,
-        timelineRoute.encodedWorkId,
-        since === null ? undefined : decodeCursor(since),
-      );
-      return;
-    }
-    const before = params.get("before");
-    const cursor = before === null ? undefined : decodeCursor(before);
-    const log = await resolveTimeline(await runtimeFor(project), timelineRoute.encodedWorkId);
-    const page = cursor === null ? undefined : await log.page(cursor);
-    if (page === undefined) {
-      throw new HttpError(400, "invalid timeline cursor");
-    }
-    return { body: page };
+    throw new HttpError(404, "unknown endpoint");
   }
 
   async function openEventStream(
-    project: ProjectRecord,
+    request: IncomingMessage,
     response: ServerResponse,
-    encodedWorkId: string | undefined,
-    resume: TimelineCursor | null | undefined,
+    query: string,
+    open: () => Promise<{ log: EventLog; runState?: () => Promise<RunState> }>,
   ): Promise<void> {
     if (closing !== undefined || response.destroyed) {
       response.destroy();
@@ -360,7 +458,9 @@ export async function startDaemon({
     let unsubscribe: (() => void) | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let cursor: TimelineCursor | undefined;
-    let runtime: TxtbxRuntime;
+    const since = request.headers["last-event-id"] ?? new URLSearchParams(query).get("since");
+    const resume = since === null ? undefined : decodeCursor(since);
+    let runState: (() => Promise<RunState>) | undefined;
     let log: EventLog;
     let sentPartial: PartialText | null = null;
     let sentRunState: RunState | undefined;
@@ -371,11 +471,7 @@ export async function startDaemon({
     streams.add(response);
     response.once("close", cleanup);
     try {
-      runtime = await runtimeFor(project);
-      if (response.destroyed) {
-        return;
-      }
-      log = await resolveTimeline(runtime, encodedWorkId);
+      ({ log, runState } = await open());
       if (!response.destroyed) {
         await initialize();
       }
@@ -455,8 +551,8 @@ export async function startDaemon({
           // A short batch is not a fence: commits can land during reads or writes.
           // Sample live text only after an empty read with no intervening notification.
           if (events.length === 0 && !pending && !response.destroyed) {
-            if (encodedWorkId === undefined) {
-              await sendRunState();
+            if (runState !== undefined) {
+              await sendRunState(await runState());
             }
             if (!pending) {
               await sendPartial();
@@ -482,8 +578,7 @@ export async function startDaemon({
       }
     }
 
-    async function sendRunState() {
-      const next = await runtime.runState();
+    async function sendRunState(next: RunState) {
       if (next.active !== sentRunState?.active || next.queued !== sentRunState.queued) {
         sentRunState = next;
         await write(eventFrame("run.state", next));
@@ -565,32 +660,13 @@ async function handleAuthRequest(
   throw new HttpError(404, "unknown endpoint");
 }
 
-async function resolveTimeline(
-  runtime: TxtbxRuntime,
-  encodedWorkId: string | undefined,
-): Promise<EventLog> {
-  if (encodedWorkId === undefined) {
-    return runtime.timeline;
-  }
+async function resolveWorkerTimeline(runtime: TxtbxRuntime, encodedWorkId: string) {
   const workId = decodeId(encodedWorkId, "work");
   const log = await runtime.workerTimeline(workId);
   if (log === undefined) {
     throw new HttpError(404, `unknown work: ${workId}`);
   }
   return log;
-}
-
-function matchTimeline(
-  path: string,
-): { kind: "timeline" | "events"; encodedWorkId?: string } | undefined {
-  if (path === "/events" || path === "/timeline") {
-    return { kind: path === "/events" ? "events" : "timeline" };
-  }
-  const [, encodedWorkId, kind] = /^\/works\/([^/]+)\/(events|timeline)$/.exec(path) ?? [];
-  if (encodedWorkId !== undefined && (kind === "events" || kind === "timeline")) {
-    return { kind, encodedWorkId };
-  }
-  return undefined;
 }
 
 function matchMutation(method: string | undefined, path: string): Mutation | undefined {
@@ -600,11 +676,8 @@ function matchMutation(method: string | undefined, path: string): Mutation | und
   if (path === "/requests") {
     return { event: "create_request" };
   }
-  if (path === "/run" || path === "/invoke") {
-    return { event: path === "/run" ? "run" : "invoke" };
-  }
-  if (path === "/abort") {
-    return { event: "abort" };
+  if (path === "/invoke") {
+    return { event: "invoke" };
   }
   const [, encodedApprovalId, action] = /^\/approvals\/([^/]+)\/(approve|reject)$/.exec(path) ?? [];
   if (encodedApprovalId !== undefined && (action === "approve" || action === "reject")) {
@@ -625,17 +698,6 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
       }
       return runtime.createRequest(parsed.data);
     }
-    case "run": {
-      const parsed = safeParseWire(RunRequestSchema, await readJsonObject(request));
-      if (!parsed.success) {
-        throw new HttpError(400, "run requires a nonempty prompt and optional string requestId");
-      }
-      const { prompt, requestId } = parsed.data;
-      return runtime.run(prompt, requestId === undefined ? {} : { requestId });
-    }
-    case "abort":
-      request.resume();
-      return runtime.abort();
     case "invoke": {
       const parsed = safeParseWire(InvokeRequestSchema, await readJsonObject(request));
       if (!parsed.success) {

@@ -467,7 +467,7 @@ export type TxtbxRunResult = z.infer<typeof TxtbxRunResultSchema>;
 export const TxtbxAbortResultSchema = readonlyObject({ status: z.enum(["aborted", "idle"]) });
 export type TxtbxAbortResult = z.infer<typeof TxtbxAbortResultSchema>;
 
-/** The project inspection response (not the SSE snapshot). */
+/** The HTTP inspection response (not the SSE snapshot). */
 export const TxtbxInspectionSchema = readonlyObject({
   rootConversationId: z.string(),
   cwd: z.string(),

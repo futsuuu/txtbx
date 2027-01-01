@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { open, readdir, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { ListProjectsResponseSchema, parseWire } from "@txtbx/protocol";
-import type { CreateProjectRequest, ProjectRecord } from "@txtbx/protocol";
+import {
+  CreateProjectRequestSchema,
+  ListProjectsResponseSchema,
+  parseWire,
+  safeParseWire,
+} from "@txtbx/protocol";
+import type { ProjectRecord } from "@txtbx/protocol";
 import { stateIsInsideRoot } from "./state-directory.ts";
 import { ensurePrivateDirectory, hasErrorCode, syncDirectory } from "./state-files.ts";
 
@@ -29,12 +34,18 @@ export async function openProjectRegistry(directory: string) {
   let pending = Promise.resolve();
 
   return {
+    stateDirectory,
     list: () => projects,
     find: (id: string) => projects.find((project) => project.id === id),
     databasePath: (id: string) => join(projectsDirectory, `${id}.sqlite`),
-    create(request: CreateProjectRequest) {
+    create(input: unknown) {
       // Serialize duplicate checks and writes.
       const result = pending.then(async () => {
+        const parsed = safeParseWire(CreateProjectRequestSchema, input);
+        if (!parsed.success) {
+          throw new ProjectRegistrationError("project creation requires a nonempty name and root");
+        }
+        const request = parsed.data;
         if (!isAbsolute(request.root)) {
           throw new ProjectRegistrationError("project root must be an absolute directory path");
         }

@@ -175,6 +175,9 @@ it("reopens a project with running work at daemon startup without an API request
     const daemon = await startDaemon({
       stateDirectory,
       port: 0,
+      async openMainChat() {
+        throw new Error("unexpected main chat open");
+      },
       async openRuntime(project, databasePath) {
         runtime = await openTxtbxRuntime({
           storage: await openNodeSqliteStorage(databasePath),
@@ -367,6 +370,9 @@ it("opens each runtime once on demand and closes all opened runtimes on shutdown
     stateDirectory: join(directory, "state"),
     port: 0,
     openRuntime,
+    async openMainChat() {
+      throw new Error("unexpected main chat open");
+    },
   });
   onTestFinished(daemon.close);
   for (const root of roots) {

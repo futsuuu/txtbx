@@ -16,10 +16,11 @@ import type {
 import {
   createScriptedDemoModels,
   DEMO_MODEL,
+  openMainChatRuntime,
   openNodeSqliteStorage,
   openTxtbxRuntime,
 } from "@txtbx/runtime-pi";
-import type { TxtbxRuntime } from "@txtbx/runtime-pi";
+import type { TxtbxConversationOptions, TxtbxRuntime } from "@txtbx/runtime-pi";
 import {
   capabilityResultToOpenUiToolResult,
   openUiRequestToInvocation,
@@ -176,6 +177,12 @@ async function openConfiguredDaemon(options: Options) {
     },
     openRuntime: (project, databasePath) =>
       openRuntime(options, models, project.root, databasePath),
+    async openMainChat(databasePath, projects) {
+      return openMainChatRuntime(
+        await conversationOptions(options, models, dirname(databasePath), databasePath),
+        projects,
+      );
+    },
   });
   if (!daemon.loopback) {
     process.stderr.write(
@@ -340,8 +347,6 @@ async function openRuntime(
   cwd: string,
   databasePath: string,
 ): Promise<TxtbxRuntime> {
-  await mkdir(dirname(databasePath), { recursive: true });
-  const storage = await openNodeSqliteStorage(databasePath);
   const policy: CapabilityPolicy = options.readOnly
     ? {
         ...DEFAULT_CAPABILITY_POLICY,
@@ -351,23 +356,35 @@ async function openRuntime(
     : DEFAULT_CAPABILITY_POLICY;
 
   return openTxtbxRuntime({
-    storage,
-    models,
-    cwd,
-    orchestratorModel: options.fake ? DEMO_MODEL : options.orchestratorModel,
+    ...(await conversationOptions(options, models, cwd, databasePath)),
     workerModel: options.fake ? DEMO_MODEL : options.workerModel,
-    ...(options.orchestratorThinkingLevel === undefined
-      ? {}
-      : { orchestratorThinkingLevel: options.orchestratorThinkingLevel }),
     ...(options.workerThinkingLevel === undefined
       ? {}
       : { workerThinkingLevel: options.workerThinkingLevel }),
     policy,
     resume: options.command === "daemon" ? "on_run" : options.command === "run",
+  });
+}
+
+async function conversationOptions(
+  options: Options,
+  models: Models,
+  cwd: string,
+  databasePath: string,
+): Promise<TxtbxConversationOptions> {
+  await mkdir(dirname(databasePath), { recursive: true });
+  return {
+    storage: await openNodeSqliteStorage(databasePath),
+    models,
+    cwd,
+    orchestratorModel: options.fake ? DEMO_MODEL : options.orchestratorModel,
+    ...(options.orchestratorThinkingLevel === undefined
+      ? {}
+      : { orchestratorThinkingLevel: options.orchestratorThinkingLevel }),
     onReport: (report) => {
       process.stderr.write(`[txtbx report] ${report.kind}: ${String(report.error)}\n`);
     },
-  });
+  };
 }
 
 function parseOptions(argv: Array<string>): Options {

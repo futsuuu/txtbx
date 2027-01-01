@@ -92,6 +92,9 @@ async function openDaemon(onFinish: (cleanup: () => Promise<void>) => void, opti
     async openRuntime() {
       throw new Error("auth must not need a project runtime");
     },
+    async openMainChat() {
+      throw new Error("auth must not need the main chat runtime");
+    },
   });
   onFinish(async () => {
     try {

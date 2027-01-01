@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { Agent, get } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -16,6 +16,7 @@ import {
   ApprovalRecordSchema,
   CapabilityResultSchema,
   CreateRequestResponseSchema,
+  EMPTY_LEDGER,
   ErrorResponseSchema,
   HealthResponseSchema,
   ListRequestsResponseSchema,
@@ -40,6 +41,7 @@ import {
   CREATE_TASK_TOOL,
   DELEGATE_WORKER_TOOL,
   DEMO_MODEL,
+  openMainChatRuntime,
   openNodeSqliteStorage,
   openTxtbxRuntime,
   SurfaceArtifactsDoc,
@@ -1835,6 +1837,154 @@ describe("txtbx daemon", () => {
   });
 });
 
+describe("main chat API", () => {
+  it("shares snapshot, run deduplication, and durable SSE cursor handling", async ({
+    onTestFinished,
+  }) => {
+    const { daemon } = await openDaemon(
+      onTestFinished,
+      undefined,
+      undefined,
+      longResponseModels([fauxAssistantMessage("Routing answer")]),
+    );
+    const url = `${daemon.url}/main`;
+    const snapshot = await fetch(`${url}/snapshot`);
+    expect(snapshot.status).toBe(200);
+    expect(parseWire(TxtbxInspectionSchema, await snapshot.json())).toMatchObject({
+      ledger: EMPTY_LEDGER,
+      surfaces: {},
+      partial: null,
+    });
+    const events = await openEvents(url, onTestFinished);
+    const initial = await events();
+    expect(initial.event).toBe("snapshot");
+    expect(parseWire(TimelineSnapshotSchema, initial.data)).toMatchObject({
+      ledger: EMPTY_LEDGER,
+      reset: false,
+      timeline: { events: [] },
+    });
+    expect(await nextRunState(events)).toEqual({ active: false, queued: 0 });
+    expect(await events(true)).toMatchObject({ event: "ready", id: "" });
+
+    const input = { prompt: "Help me route this", requestId: "once" };
+    for (const response of await Promise.all([
+      post(url, "/run", input),
+      post(url, "/run", input),
+    ])) {
+      expect(response.status).toBe(200);
+      expect(parseWire(TxtbxRunResultSchema, await response.json())).toEqual({
+        status: "done",
+        answer: "Routing answer",
+        ledger: EMPTY_LEDGER,
+        surfaces: {},
+      });
+    }
+    await expectHttpError(
+      post(url, "/run", { ...input, prompt: "Changed" }),
+      409,
+      /different prompt/,
+    );
+    const prompt = await nextDurableEvent(events);
+    const answer = await nextDurableEvent(events);
+    expect(prompt).toMatchObject({
+      event: "timeline",
+      data: eventWithItem({ type: "user.prompt", text: input.prompt }),
+    });
+    expect(answer).toMatchObject({
+      event: "timeline",
+      data: eventWithItem({ type: "orchestrator.message", text: "Routing answer" }),
+    });
+    events.abort();
+
+    const resumed = await openEvents(
+      url,
+      onTestFinished,
+      prompt.id,
+      "/events?since=bad-header-precedence",
+    );
+    expect(await resumed(true)).toEqual(answer);
+    expect(await nextRunState(resumed)).toEqual({ active: false, queued: 0 });
+    expect(await resumed(true)).toMatchObject({ event: "ready", id: "" });
+    const reset = await openEvents(url, onTestFinished, undefined, "/events?since=invalid");
+    const fresh = await reset();
+    expect(fresh.event).toBe("snapshot");
+    expect(parseWire(TimelineSnapshotSchema, fresh.data)).toMatchObject({
+      reset: true,
+      timeline: { events: [prompt.data, answer.data] },
+    });
+    reset.abort();
+    await daemon.close();
+    await expect(resumed(true)).rejects.toThrow();
+  });
+
+  it("streams live text and aborts active and queued prompts", async ({ onTestFinished }) => {
+    const { daemon } = await openDaemon(onTestFinished, undefined, undefined, longResponseModels());
+    const url = `${daemon.url}/main`;
+    const events = await openEvents(url, onTestFinished);
+    expect((await events()).event).toBe("snapshot");
+    const run = post(url, "/run", { prompt: "Start streaming" });
+    expect((await events()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
+    const partial = readDelta(await events());
+    const queued = post(url, "/run", { prompt: "Never start this" });
+    let state = await nextRunState(events);
+    while (state.queued === 0) {
+      state = await nextRunState(events);
+    }
+    expect(state).toEqual({ active: true, queued: 1 });
+
+    await expectAbort(url, "aborted");
+    for (const response of await Promise.all([run, queued])) {
+      expect(parseWire(TxtbxRunResultSchema, await response.json())).toMatchObject({
+        status: "unanswered",
+        reason: "aborted",
+      });
+    }
+    let cleared = false;
+    let aborted = false;
+    while (!cleared || !aborted) {
+      const frame = await events();
+      if (frame.event === "text.clear") {
+        expect(parseWire(TextClearSchema, frame.data)).toEqual({ itemId: partial.itemId });
+        cleared = true;
+      } else if (frame.event === "timeline") {
+        expect(frame.data).toMatchObject(eventWithItem({ type: "run.aborted" }));
+        aborted = true;
+      }
+    }
+    await expectAbort(url, "idle");
+  });
+
+  it("guards main writes and does not expose project-only routes", async ({ onTestFinished }) => {
+    const { daemon } = await openDaemon(onTestFinished);
+    const url = `${daemon.url}/main`;
+    const input = { prompt: "Rejected" };
+    await expectHttpError(
+      post(url, "/run", input, { Origin: "https://other.example" }),
+      403,
+      /untrusted write origin/,
+    );
+    await expectHttpError(
+      post(url, "/abort", undefined, { "Sec-Fetch-Site": "cross-site" }),
+      403,
+      /untrusted write origin/,
+    );
+    await expectHttpError(
+      post(url, "/run", input, { "Content-Type": "text/plain" }),
+      415,
+      /application\/json/,
+    );
+    await expectHttpError(post(url, "/run", { prompt: " " }), 400, /nonempty prompt/);
+    for (const path of ["/invoke", "/approvals/id/approve", "/requests"]) {
+      await expectHttpError(post(url, path), 404, /unknown endpoint/);
+    }
+    for (const path of ["/tasks", "/requests", "/timeline", "/works/id/events"]) {
+      await expectHttpError(fetch(`${url}${path}`), 404, /unknown endpoint/);
+    }
+    const events = await openEvents(url, onTestFinished);
+    expect(parseWire(TimelineSnapshotSchema, (await events()).data).timeline.events).toEqual([]);
+  });
+});
+
 async function openDaemon(
   onFinish: (cleanup: () => Promise<void>) => void,
   policy: CapabilityPolicy = DEFAULT_CAPABILITY_POLICY,
@@ -1848,6 +1998,17 @@ async function openDaemon(
     stateDirectory,
     port: 0,
     ...daemonOptions,
+    openMainChat(databasePath, projects) {
+      return openMainChatRuntime(
+        {
+          storage: createMemoryStorage(),
+          models,
+          cwd: dirname(databasePath),
+          orchestratorModel: DEMO_MODEL,
+        },
+        projects,
+      );
+    },
     async openRuntime(project) {
       runtime = await openTxtbxRuntime({
         storage,
