@@ -59,7 +59,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     structuredOutputSchema: unsafe<Array<RequestRecord>>(),
     replay: "safe",
     execute: async (_arguments, api, context) => {
-      assertOrchestratorCapability(options.policy, "txtbx.requests.list");
+      assertOrchestratorCapability("txtbx.requests.list", options.policy);
       const records = await api.commit(
         (tx) => listRequestRecords(tx, options.rootConversationId()),
         context,
@@ -81,7 +81,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     replay: "safe",
     executionMode: "sequential",
     execute: async ({ requestId, ...decision }, api, context) => {
-      assertOrchestratorCapability(options.policy, "txtbx.request.update");
+      assertOrchestratorCapability("txtbx.request.update", options.policy);
       const record = await api.commit(
         (tx) => updateRequestRecord(tx, options.rootConversationId(), requestId, decision, now()),
         context,
@@ -98,7 +98,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     replay: "safe",
     executionMode: "sequential",
     execute: async (args, api, context) => {
-      assertOrchestratorCapability(options.policy, "txtbx.task.create");
+      assertOrchestratorCapability("txtbx.task.create", options.policy);
       const rootConversationId = options.rootConversationId();
       const record = await api.commit(async (tx) => {
         const id = `task-tool-${api.taskId}`;
@@ -128,7 +128,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     replay: "safe",
     executionMode: "sequential",
     execute: async ({ taskId, ...changes }, api, context) => {
-      assertOrchestratorCapability(options.policy, "txtbx.task.update");
+      assertOrchestratorCapability("txtbx.task.update", options.policy);
       const record = await api.commit(
         (tx) => updateTaskRecord(tx, options.rootConversationId(), taskId, changes, now()),
         context,
@@ -147,7 +147,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     structuredOutputSchema: unsafe<Array<TaskRecord>>(),
     replay: "safe",
     execute: async (_arguments, api, context) => {
-      assertOrchestratorCapability(options.policy, "txtbx.tasks.list");
+      assertOrchestratorCapability("txtbx.tasks.list", options.policy);
       const records = await api.commit(
         (tx) => listTaskRecords(tx, options.rootConversationId()),
         context,
@@ -164,7 +164,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     structuredOutputSchema: unsafe<Array<WorkRecord>>(),
     replay: "safe",
     execute: async (_arguments, api, context) => {
-      assertOrchestratorCapability(options.policy, "txtbx.works.list");
+      assertOrchestratorCapability("txtbx.works.list", options.policy);
       const records = await api.commit(async (tx) => {
         const ledger = await tx.doc(LedgerDoc, options.rootConversationId());
         return copyJson(Object.values(ledger.works));
@@ -200,7 +200,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     replay: "safe",
     executionMode: "parallel",
     execute: async (args, api, context) => {
-      assertOrchestratorCapability(options.policy, "txtbx.worker.delegate");
+      assertOrchestratorCapability("txtbx.worker.delegate", options.policy);
       const work = normalizeWorkerWork(
         {
           objective: args.objective,
@@ -250,7 +250,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     structuredOutputSchema: unsafe<SurfaceArtifact>(),
     replay: "safe",
     execute: async (args, api, context) => {
-      assertOrchestratorCapability(options.policy, "txtbx.surface.publish");
+      assertOrchestratorCapability("txtbx.surface.publish", options.policy);
       const rootConversationId = options.rootConversationId();
       const artifact = await api.commit(async (tx) => {
         const surfaces = await tx.doc(SurfaceArtifactsDoc, rootConversationId);
@@ -420,14 +420,14 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
   });
 }
 
-function structuredToolResult(value: JsonValue) {
+export function structuredToolResult(value: JsonValue) {
   return {
     output: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
     structuredOutput: value,
   };
 }
 
-function assertOrchestratorCapability(policy: CapabilityPolicy, capability: string): void {
+export function assertOrchestratorCapability(capability: string, policy?: CapabilityPolicy): void {
   const decision = decideCapability(
     {
       id: capability,
@@ -436,7 +436,7 @@ function assertOrchestratorCapability(policy: CapabilityPolicy, capability: stri
       arguments: {},
       requestedAt: new Date().toISOString(),
     },
-    { policy },
+    policy === undefined ? {} : { policy },
   );
   if (decision.kind !== "allow") {
     throw new TxtbxValidationError([decision.reason]);

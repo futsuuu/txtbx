@@ -30,6 +30,7 @@ import {
   DEFAULT_CAPABILITY_POLICY,
   toJsonValue,
 } from "@txtbx/core";
+import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type {
   ApprovalRecord,
   CapabilityInvocation,
@@ -62,7 +63,9 @@ import {
   createOrchestratorExtension,
   createWorkerExtension,
 } from "./extensions.ts";
-import { ORCHESTRATOR_INSTRUCTIONS } from "./prompts.ts";
+import { createMainChatExtension } from "./main-chat.ts";
+import type { MainChatProjects } from "./main-chat.ts";
+import { MAIN_CHAT_INSTRUCTIONS, ORCHESTRATOR_INSTRUCTIONS } from "./prompts.ts";
 import { admitRequest, listRequestRecords } from "./requests.ts";
 import { listTaskRecords } from "./tasks.ts";
 import {
@@ -80,20 +83,23 @@ import {
   WORKER_TASK_KIND,
 } from "./worker-provider.ts";
 
-export type TxtbxRuntimeOptions = {
+export type TxtbxConversationOptions = {
   readonly storage: Storage;
   readonly models: Models;
   readonly cwd: string;
   readonly orchestratorModel: ModelRef;
-  readonly workerModel?: ModelRef;
   readonly orchestratorThinkingLevel?: ThinkingLevel;
+  readonly orchestratorMaxTurns?: number;
+  readonly onReport?: (report: Report) => void;
+};
+
+export type TxtbxRuntimeOptions = TxtbxConversationOptions & {
+  readonly workerModel?: ModelRef;
   readonly workerThinkingLevel?: ThinkingLevel;
   readonly policy?: CapabilityPolicy;
-  readonly orchestratorMaxTurns?: number;
   /** Default true. False defers scheduling; "on_run" also resumes pending worker activity on open. */
   readonly resume?: boolean | "on_run";
   readonly now?: () => Date;
-  readonly onReport?: (report: Report) => void;
 };
 
 export type ApprovalAction = "approve" | "reject";
@@ -123,13 +129,10 @@ export class SurfaceToolLookupError extends Error {
   }
 }
 
-export interface TxtbxRuntime {
+export interface TxtbxConversation {
   readonly harness: PiHarness;
   readonly root: Conversation;
   readonly timeline: TimelineLog<TimelineItem, { ledger: TxtbxLedger }>;
-  workerTimeline(
-    workId: string,
-  ): Promise<TimelineLog<WorkerTimelineItem, { workId: string }> | undefined>;
   run(
     prompt: string,
     options?: {
@@ -142,9 +145,19 @@ export interface TxtbxRuntime {
   waitForIdle(): Promise<void>;
   runState(): Promise<RunState>;
   inspect(): Promise<TxtbxInspection>;
+  close(): Promise<void>;
+}
+
+type ProjectOperations = {
+  workerTimeline(
+    workId: string,
+  ): Promise<TimelineLog<WorkerTimelineItem, { workId: string }> | undefined>;
   listTasks(): Promise<Array<TaskRecord>>;
   listRequests(): Promise<Array<RequestRecord>>;
-  createRequest(input: CreateRequestRequest): Promise<RequestRecord>;
+  createRequest(
+    input: CreateRequestRequest,
+    options?: { readonly source: "main-chat" },
+  ): Promise<RequestRecord>;
   publishSurface(input: SurfaceArtifactInput, principal?: Principal): Promise<SurfaceArtifact>;
   invokeSurfaceCapability(invocation: CapabilityInvocation): Promise<CapabilityResult>;
   invokeSurfaceTool(
@@ -154,10 +167,24 @@ export interface TxtbxRuntime {
     options?: { readonly effect?: SurfaceEffect; readonly passive?: boolean },
   ): Promise<CapabilityResult>;
   resolveApproval(id: string, action: ApprovalAction): Promise<ApprovalResolution>;
-  close(): Promise<void>;
-}
+};
+
+export interface TxtbxRuntime extends TxtbxConversation, ProjectOperations {}
 
 export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<TxtbxRuntime> {
+  const { conversation, project } = await openRuntime(options);
+  return { ...conversation, ...project };
+}
+
+export async function openMainChatRuntime(
+  options: TxtbxConversationOptions,
+  projects: MainChatProjects,
+): Promise<TxtbxConversation> {
+  const { conversation } = await openRuntime(options, projects);
+  return conversation;
+}
+
+async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: MainChatProjects) {
   const context = BACKGROUND_CONTEXT;
   const cwd = resolve(options.cwd);
   const policy = options.policy ?? DEFAULT_CAPABILITY_POLICY;
@@ -172,31 +199,35 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     return rootState.conversation;
   }
 
-  const workerExtension = createWorkerExtension({ rootConversation, now });
-  const guardExtension = createCapabilityGuardExtension({ policy, rootCwd: cwd });
-  const workerProvider = new PiDurableWorkerProvider({
-    rootConversation,
-    workerExtension,
-    guardExtension,
-    ...(options.workerThinkingLevel === undefined
-      ? {}
-      : { thinkingLevel: options.workerThinkingLevel }),
-    now,
-  });
-
-  const orchestratorExtension = createOrchestratorExtension({
-    rootConversationId: () => rootConversation().id,
-    cwd,
-    workerModel,
-    policy,
-    workerProvider,
-    now,
-  });
-
   const registry = createRegistry();
-  registry.install(CodingTools);
-  registry.install(workerExtension);
-  registry.install(guardExtension);
+  let workerProvider: PiDurableWorkerProvider | undefined;
+  let orchestratorExtension;
+  if (mainChatProjects === undefined) {
+    const workerExtension = createWorkerExtension({ rootConversation, now });
+    const guardExtension = createCapabilityGuardExtension({ policy, rootCwd: cwd });
+    workerProvider = new PiDurableWorkerProvider({
+      rootConversation,
+      workerExtension,
+      guardExtension,
+      ...(options.workerThinkingLevel === undefined
+        ? {}
+        : { thinkingLevel: options.workerThinkingLevel }),
+      now,
+    });
+    orchestratorExtension = createOrchestratorExtension({
+      rootConversationId: () => rootConversation().id,
+      cwd,
+      workerModel,
+      policy,
+      workerProvider,
+      now,
+    });
+    registry.install(CodingTools);
+    registry.install(workerExtension);
+    registry.install(guardExtension);
+  } else {
+    orchestratorExtension = createMainChatExtension(mainChatProjects);
+  }
   registry.install(orchestratorExtension);
 
   const harness = await Harness.open(
@@ -224,7 +255,8 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       : { thinkingLevel: options.orchestratorThinkingLevel }),
     extensions: [orchestratorExtension],
     tools: orchestratorExtension.tools ?? [],
-    instructions: ORCHESTRATOR_INSTRUCTIONS,
+    instructions:
+      mainChatProjects === undefined ? ORCHESTRATOR_INSTRUCTIONS : MAIN_CHAT_INSTRUCTIONS,
     cwd,
     maxTurns: options.orchestratorMaxTurns ?? 32,
   };
@@ -249,45 +281,54 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
 
   let admission = Promise.resolve();
   let reconciliations = Promise.resolve();
-  harness.observeCommits({
-    advance({ changes }) {
-      for (const change of changes) {
-        if (change.type !== "task") {
-          continue;
+  if (workerProvider !== undefined) {
+    observeWorkerFaults(workerProvider);
+  }
+  const runningOnOpen =
+    workerProvider === undefined
+      ? []
+      : await root.commit(async (tx) => {
+          const { works } = await tx.doc(LedgerDoc, root.id);
+          return Object.keys(works).filter((id) => works[id]?.status === "running");
+        }, context);
+
+  function observeWorkerFaults(provider: PiDurableWorkerProvider) {
+    harness.observeCommits({
+      advance({ changes }) {
+        for (const change of changes) {
+          if (change.type !== "task") {
+            continue;
+          }
+          const { value: task } = change;
+          if (
+            task.kind === WORKER_TASK_KIND &&
+            task.conversationId === root.id &&
+            task.state.status === "terminal" &&
+            task.state.outcome.status !== "completed" &&
+            task.state.outcome.status !== "aborted" &&
+            task.input !== null &&
+            typeof task.input === "object" &&
+            "id" in task.input &&
+            typeof task.input.id === "string"
+          ) {
+            // Pi can fault a worker without calling its phase or abort handler.
+            // Admit the notice after the publication and any ongoing user abort.
+            const workId = task.input.id;
+            reconciliations = admit(() => provider.reconcile(workId, context));
+            // Shutdown can interrupt this commit; the next open will check the ledger again.
+            void reconciliations.catch(() => undefined);
+          }
         }
-        const { value: task } = change;
-        if (
-          task.kind === WORKER_TASK_KIND &&
-          task.conversationId === root.id &&
-          task.state.status === "terminal" &&
-          task.state.outcome.status !== "completed" &&
-          task.state.outcome.status !== "aborted" &&
-          task.input !== null &&
-          typeof task.input === "object" &&
-          "id" in task.input &&
-          typeof task.input.id === "string"
-        ) {
-          // Pi can fault a worker without calling its phase or abort handler.
-          // Admit the notice after the publication and any ongoing user abort.
-          const workId = task.input.id;
-          reconciliations = admit(() => workerProvider.reconcile(workId, context));
-          // Shutdown can interrupt this commit; the next open will check the ledger again.
-          void reconciliations.catch(() => undefined);
-        }
-      }
-    },
-    end() {},
-  });
-  const runningOnOpen = await root.commit(async (tx) => {
-    const { works } = await tx.doc(LedgerDoc, root.id);
-    return Object.keys(works).filter((id) => works[id]?.status === "running");
-  }, context);
+      },
+      end() {},
+    });
+  }
   let startupReconciliation: Promise<void> | undefined;
   function reconcileStartupWorks(): Promise<void> {
     // Pi allows only one admission per transaction. Each repair rechecks its row and owner.
     return (startupReconciliation ??= (async () => {
       for (const id of runningOnOpen) {
-        await workerProvider.reconcile(id, context);
+        await workerProvider?.reconcile(id, context);
       }
     })());
   }
@@ -387,6 +428,9 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   }
 
   function readLedgerAndSurfaces() {
+    if (mainChatProjects !== undefined) {
+      return Promise.resolve({ ledger: structuredClone(EMPTY_LEDGER), surfaces: {} });
+    }
     // Separate snapshots can straddle a pending commit when only one document is cached.
     return root.commit(async (tx) => {
       // Detach the wire values from the transaction drafts.
@@ -501,14 +545,10 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     });
   }
 
-  return {
+  const conversation: TxtbxConversation = {
     harness,
     root,
     timeline,
-
-    workerTimeline(workId) {
-      return openWorkerTimeline(harness, root, workId, readPartial);
-    },
 
     async run(prompt, runOptions = {}) {
       let latestAnswer: EntryId | undefined;
@@ -645,6 +685,16 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       };
     },
 
+    async close() {
+      await harness.close(context);
+    },
+  };
+
+  const project: ProjectOperations = {
+    workerTimeline(workId) {
+      return openWorkerTimeline(harness, root, workId, readPartial);
+    },
+
     listTasks() {
       return root.commit((tx) => listTaskRecords(tx, root.id), context);
     },
@@ -653,10 +703,13 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       return root.commit((tx) => listRequestRecords(tx, root.id), context);
     },
 
-    createRequest(input) {
+    createRequest(input, requestOptions) {
       return admit(async () => {
         await configureForInput();
-        const creationKey = input.requestId === undefined ? undefined : `client:${input.requestId}`;
+        const creationKey =
+          input.requestId === undefined
+            ? undefined
+            : `${requestOptions?.source ?? "client"}:${input.requestId}`;
         return root.commit((tx) => admitRequest(tx, root, input, now(), creationKey), context);
       });
     },
@@ -753,11 +806,8 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
         return { status: "resolved", approval: resolved };
       }, context);
     },
-
-    async close() {
-      await harness.close(context);
-    },
   };
+  return { conversation, project };
 }
 
 async function legacyPrompt(tx: Tx, submission: SubmissionRecord): Promise<string | undefined> {

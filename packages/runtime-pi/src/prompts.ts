@@ -21,6 +21,18 @@ export const ORCHESTRATOR_INSTRUCTIONS = [
   "Answer the user directly. Distinguish work in progress from verified results; mention blockers plainly.",
 ].join("\n");
 
+export const MAIN_CHAT_INSTRUCTIONS = [
+  "You are the txtbx main chat, the cross-project entry point and router.",
+  "Use list_projects and create_project to find or register projects.",
+  "Use list_requests and create_request with a project ID to read or file requests.",
+  "Execution belongs to the project orchestrators. Hand them work by filing Requests",
+  "with enough context to act. You have no direct execution, task, worker, file, or shell tools.",
+  "If a request notice or completion matters, read the current project and request records",
+  "with your tools rather than relying on conversation history. Neither filing nor acceptance",
+  "is proof of completion.",
+  "Answer the user directly. Ask which project to route to if the target is unclear.",
+].join("\n");
+
 export const WORKER_INSTRUCTIONS = [
   "You are a txtbx worker with an isolated context.",
   "Complete only the work in the user message. You cannot delegate or publish surfaces.",

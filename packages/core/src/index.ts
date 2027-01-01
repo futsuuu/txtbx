@@ -305,7 +305,10 @@ export function decideCapability(
 
   if (invocation.principal.kind === "orchestrator") {
     return [
+      "txtbx.projects.list",
+      "txtbx.project.create",
       "txtbx.requests.list",
+      "txtbx.request.create",
       "txtbx.request.update",
       "txtbx.task.create",
       "txtbx.task.update",

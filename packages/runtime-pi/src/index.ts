@@ -18,14 +18,18 @@ export {
 export {
   createMemoryStorage,
   LegacyRunPromptUnavailableError,
+  openMainChatRuntime,
   openTxtbxRuntime,
   RunRequestConflictError,
   SurfaceToolLookupError,
   type ApprovalAction,
   type ApprovalResolution,
+  type TxtbxConversation,
+  type TxtbxConversationOptions,
   type TxtbxRuntime,
   type TxtbxRuntimeOptions,
 } from "./harness.ts";
+export { type MainChatProjects } from "./main-chat.ts";
 export { ORCHESTRATOR_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "./prompts.ts";
 export { RequestCreationConflictError } from "./requests.ts";
 export type { TimelineLog } from "./timeline.ts";

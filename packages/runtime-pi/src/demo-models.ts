@@ -4,6 +4,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import type { ModelRef } from "@txtbx/protocol";
 import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
 import { DELEGATE_WORKER_TOOL, LIST_WORKS_TOOL, PUBLISH_SURFACE_TOOL } from "./extensions.ts";
+import { LIST_PROJECTS_TOOL } from "./main-chat.ts";
 import { WORK_FINISHED_NOTICE } from "./worker-provider.ts";
 
 export const DEMO_MODEL: ModelRef = { provider: "faux", modelId: "txtbx-demo" };
@@ -23,6 +24,13 @@ export function createScriptedDemoModels({
     const last = messages.at(-1);
     if (last?.role === "toolResult") {
       switch (last.toolName) {
+        case LIST_PROJECTS_TOOL:
+          return fauxAssistantMessage(
+            "Demo project list:\n" +
+              last.content
+                .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                .join("\n"),
+          );
         case "read":
           return fauxAssistantMessage(
             JSON.stringify({
@@ -85,6 +93,15 @@ export function createScriptedDemoModels({
       if (last.content.startsWith("You are a txtbx worker.")) {
         return call("read", { path: "README.md" });
       }
+    }
+    if (
+      messages.some(
+        (message) =>
+          message.role === "system" &&
+          message.toolsAdded?.some((tool) => tool.name === LIST_PROJECTS_TOOL),
+      )
+    ) {
+      return call(LIST_PROJECTS_TOOL);
     }
     return call(DELEGATE_WORKER_TOOL, {
       objective: "Inspect the workspace root and report what kind of project this appears to be.",
