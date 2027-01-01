@@ -1,8 +1,9 @@
-import { access, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
   AuthContext,
+  AuthOperationOptions,
   Credential,
   CredentialInfo,
   CredentialStore,
@@ -40,10 +41,13 @@ export class FileCredentialStore implements CredentialStore {
   modify(
     providerId: string,
     fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+    { signal }: AuthOperationOptions = {},
   ): Promise<Credential | undefined> {
     return this.#enqueue(() =>
       this.#withLock(async () => {
         const credentials = await this.#readFile();
+        // Honor abort before entering the mutation; once started, finish under the lock.
+        signal?.throwIfAborted();
         const next = await fn(credentials[providerId]);
         if (next === undefined) {
           return credentials[providerId];
@@ -51,7 +55,7 @@ export class FileCredentialStore implements CredentialStore {
         credentials[providerId] = next;
         await this.#writeFile(credentials);
         return next;
-      }),
+      }, signal),
     );
   }
 
@@ -72,12 +76,13 @@ export class FileCredentialStore implements CredentialStore {
   }
 
   async #readFile(): Promise<CredentialFile> {
+    const credentials: CredentialFile = {};
+    Object.setPrototypeOf(credentials, null);
     try {
       const parsed: unknown = JSON.parse(await readFile(this.#path, "utf8"));
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        return {};
+        return credentials;
       }
-      const credentials: CredentialFile = {};
       for (const [providerId, credential] of Object.entries(parsed)) {
         if (isCredential(credential)) {
           credentials[providerId] = credential;
@@ -86,38 +91,52 @@ export class FileCredentialStore implements CredentialStore {
       return credentials;
     } catch (error) {
       if (isNotFound(error)) {
-        return {};
+        return credentials;
       }
       throw error;
     }
   }
 
   async #writeFile(credentials: CredentialFile): Promise<void> {
-    await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
     const temporaryPath = `${this.#path}.${process.pid}.tmp`;
-    await writeFile(temporaryPath, `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600 });
+    await rm(temporaryPath, { force: true });
+    const handle = await open(temporaryPath, "wx", 0o600);
+    try {
+      await handle.chmod(0o600);
+      await handle.writeFile(`${JSON.stringify(credentials, null, 2)}\n`);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await rename(temporaryPath, this.#path);
   }
 
-  async #withLock<T>(operation: () => Promise<T>): Promise<T> {
-    await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
+  async #withLock<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    const directory = dirname(this.#path);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (((await stat(directory)).mode & 0o777) !== 0o700) {
+      await chmod(directory, 0o700);
+    }
     const lockPath = `${this.#path}.lock`;
     const deadline = Date.now() + 10_000;
     for (;;) {
-      try {
-        const handle = await open(lockPath, "wx", 0o600);
-        try {
-          await handle.writeFile(String(process.pid));
-          return await operation();
-        } finally {
-          await handle.close();
-          await rm(lockPath, { force: true });
-        }
-      } catch (error) {
+      signal?.throwIfAborted();
+      const handle = await open(lockPath, "wx", 0o600).catch((error: unknown) => {
         if (!isAlreadyExists(error) || Date.now() >= deadline) {
           throw error;
         }
+      });
+      if (handle === undefined) {
         await delay(25);
+        continue;
+      }
+      try {
+        await handle.writeFile(String(process.pid));
+        return await operation();
+      } finally {
+        await handle.close();
+        await rm(lockPath, { force: true });
       }
     }
   }
