@@ -1,6 +1,13 @@
 import type { Context } from "@earendil-works/chord/context";
-import { AssistantEntry, configure } from "@earendil-works/pi-durable";
-import type { ConversationId, Extension, ToolExecutionApi } from "@earendil-works/pi-durable";
+import { AssistantEntry, configure, defineTask } from "@earendil-works/pi-durable";
+import type {
+  Conversation,
+  ConversationHandle,
+  ConversationId,
+  Extension,
+  TaskRuntime,
+  ToolExecutionApi,
+} from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import {
   formatWorkerWorkPrompt,
@@ -15,64 +22,139 @@ import type {
   WorkerWork,
   WorkRecord,
 } from "@txtbx/protocol";
-import { LedgerDoc, WorkDoc } from "./documents.ts";
+import { AbortProjectionDoc, LedgerDoc, WorkDoc } from "./documents.ts";
 import { WORKER_INSTRUCTIONS } from "./prompts.ts";
 import { appendTimeline, initializeTimeline } from "./timeline.ts";
 
+export const WORKER_TASK_KIND = "txtbx.worker";
+export const WORK_FINISHED_ENTRY = "txtbx.work-finished";
+export const WORK_FINISHED_NOTICE = "Txtbx work finished: ";
+
+type Checkpoint = { phase: "run" };
+type WorkerTaskRuntime = TaskRuntime<WorkerWork, Checkpoint, null, Record<never, never>>;
+
 export type PiWorkerHost = {
-  readonly api: ToolExecutionApi;
+  readonly child: ConversationHandle;
+  readonly runtime: WorkerTaskRuntime;
   readonly context: Context;
-  readonly rootConversationId: ConversationId;
 };
 
 export type PiDurableWorkerProviderOptions = {
+  readonly rootConversation: () => Conversation;
   readonly workerExtension: Extension;
   readonly guardExtension: Extension;
   readonly thinkingLevel?: ThinkingLevel;
   readonly now?: () => Date;
 };
 
-/**
- * Pi Durable implementation of the worker seam. The child conversation is
- * owned by the orchestrator's delegate tool task, so abort and restart follow
- * Pi Durable ownership instead of txtbx inventing a second lifecycle.
- */
 export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
   readonly name = "pi-durable-child-conversation";
   readonly capabilities: Array<string> = [
-    "foreground",
+    "background",
     "durable",
     "isolated-context",
     "tool-allowlist",
   ];
 
   readonly #options: PiDurableWorkerProviderOptions;
+  readonly #now: () => Date;
 
   constructor(options: PiDurableWorkerProviderOptions) {
     this.#options = options;
+    this.#now = options.now ?? (() => new Date());
   }
 
-  async delegate(work: WorkerWork, host: PiWorkerHost): Promise<WorkerReport> {
-    const { api, context, rootConversationId } = host;
-    const now = this.#options.now ?? (() => new Date());
+  readonly task = defineTask<WorkerWork, Checkpoint, null>({
+    name: WORKER_TASK_KIND,
+    version: 1,
+    initial: () => ({ phase: "run" }),
+    phases: {
+      run: async ({ input: work }, runtime, context) => {
+        const root = this.#options.rootConversation();
+        const childId = await ownedWorkerId(runtime, context);
+        const child =
+          childId === undefined ? undefined : await runtime.conversation(childId, context);
+        const report =
+          child === undefined
+            ? failedReport("Worker conversation disappeared.")
+            : await this.delegate(work, { child, runtime, context });
+        await runtime.commit(async (tx) => {
+          const ledger = await tx.doc(LedgerDoc, root.id);
+          const previous = ledger.works[work.id];
+          if (previous?.status === "running") {
+            const notice = { workId: work.id, status: report.status };
+            await root.admit(tx, {
+              type: "input",
+              whenBusy: "followUp",
+              content: `${WORK_FINISHED_NOTICE}${JSON.stringify(notice)}`,
+              entry: { kind: WORK_FINISHED_ENTRY, data: notice },
+            });
+            const record: WorkRecord = {
+              ...previous,
+              status: report.status,
+              report,
+              updatedAt: this.#now().toISOString(),
+            };
+            if (childId !== undefined) {
+              const document = await tx.doc(WorkDoc, childId);
+              document.status = report.status;
+              document.report = report;
+            }
+            ledger.works[work.id] = record;
+            await appendTimeline(tx, root.id, { type: "work", itemId: work.id, record });
+          }
+          return { status: "terminal", outcome: { status: "completed", result: null } };
+        }, context);
+      },
+    },
+    abort: async ({ input: work }, runtime, context) => {
+      const root = this.#options.rootConversation();
+      await runtime.commit(async (tx) => {
+        const child = (await tx.scanConversations({ ownerTaskId: runtime.taskId }, 1)).items[0];
+        const { works } = await tx.doc(LedgerDoc, root.id);
+        const previous = works[work.id];
+        if (previous?.status === "running") {
+          const record: WorkRecord = {
+            ...previous,
+            status: "failed",
+            error: "aborted",
+            updatedAt: this.#now().toISOString(),
+          };
+          works[work.id] = record;
+          if (child !== undefined) {
+            (await tx.doc(WorkDoc, child.id)).status = "failed";
+          }
+          const projection = await tx.doc(AbortProjectionDoc, root.id);
+          if (projection.pending !== undefined) {
+            projection.pending.workStopped = true;
+          }
+          await appendTimeline(tx, root.id, { type: "work", itemId: work.id, record });
+        }
+        return { status: "terminal", outcome: { status: "aborted" } };
+      }, context);
+    },
+  });
+
+  async start(work: WorkerWork, api: ToolExecutionApi, context: Context): Promise<void> {
+    const root = this.#options.rootConversation();
     const selectedTools = (CodingTools.tools ?? []).filter(
       (tool) => isToolCapability(tool.name) && work.capabilities.includes(tool.name),
     );
-
-    const childConversationId = await api.commit(async (tx) => {
-      const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
-      if (existing !== undefined) {
-        return existing.id;
+    await api.commit(async (tx) => {
+      const ledger = await tx.doc(LedgerDoc, root.id);
+      if (Object.hasOwn(ledger.works, work.id)) {
+        return;
       }
-
-      const ledger = await tx.doc(LedgerDoc, rootConversationId);
       if (work.taskId !== undefined && !Object.hasOwn(ledger.tasks, work.taskId)) {
         throw new TxtbxValidationError([`unknown task: ${work.taskId}`]);
       }
-      const created = await tx.createConversation({
-        ownership: { kind: "task", taskId: api.taskId },
+      const taskId = await tx.createTask(this.task, work, {
+        ownership: { kind: "conversation" },
+        conversationId: root.id,
+        background: true,
       });
-      await configure(tx, created.id, {
+      const child = await tx.createConversation({ ownership: { kind: "task", taskId } });
+      await configure(tx, child.id, {
         model: work.model,
         ...(this.#options.thinkingLevel === undefined
           ? {}
@@ -83,36 +165,27 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
         cwd: work.cwd,
         maxTurns: work.maxTurns,
       });
-
-      await initializeTimeline(tx, created.id);
-      const workDocument = await tx.doc(WorkDoc, created.id);
-      workDocument.work = work;
-      workDocument.status = "running";
-
+      await initializeTimeline(tx, child.id);
+      const document = await tx.doc(WorkDoc, child.id);
+      document.work = work;
+      document.status = "running";
       const record: WorkRecord = {
         work,
         status: "running",
         parentConversationId: String(api.conversationId),
-        workerConversationId: String(created.id),
-        updatedAt: now().toISOString(),
+        workerConversationId: String(child.id),
+        updatedAt: this.#now().toISOString(),
       };
-      ledger.works = { ...ledger.works, [work.id]: record };
-      await appendTimeline(tx, rootConversationId, {
-        type: "work",
-        itemId: work.id,
-        record,
-      });
-      return created.id;
+      ledger.works[work.id] = record;
+      await appendTimeline(tx, root.id, { type: "work", itemId: work.id, record });
     }, context);
+  }
 
-    await api.details({ workId: work.id, conversationId: childConversationId }, context);
-
-    let report: WorkerReport;
+  async delegate(
+    work: WorkerWork,
+    { child, runtime, context }: PiWorkerHost,
+  ): Promise<WorkerReport> {
     try {
-      const child = await api.conversation(childConversationId, context);
-      if (child === undefined) {
-        throw new Error("worker conversation disappeared");
-      }
       const submission = await child.submit(
         {
           type: "input",
@@ -123,59 +196,44 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
       );
       const settled = await submission.wait(context);
       if (settled.status === "done" && settled.type === "input") {
-        const answer = await api.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
-        report = parseWorkerReport(assistantEntryText(answer));
-      } else {
-        const reason =
-          settled.status === "unanswered" && "reason" in settled ? settled.reason : settled.status;
-        report = {
-          status: "failed",
-          summary: `Worker run ended without an answer (${String(reason)}).`,
-          evidence: [],
-          artifacts: [],
-          uncertainties: ["The worker conversation remains in durable storage for inspection."],
-        };
+        let report: WorkerReport | undefined;
+        await runtime.commit(async (tx) => {
+          report = parseWorkerReport(
+            assistantEntryText(await tx.entry(AssistantEntry, settled.answer)),
+          );
+          return undefined;
+        }, context);
+        return report ?? failedReport("Worker report disappeared.");
       }
+      const reason =
+        settled.status === "unanswered" && "reason" in settled ? settled.reason : settled.status;
+      return failedReport(`Worker run ended without an answer (${String(reason)}).`);
     } catch (error) {
-      if (isAbortError(error)) {
+      if (runtime.signal.aborted) {
         throw error;
       }
-      report = {
-        status: "failed",
-        summary: error instanceof Error ? error.message : String(error),
-        evidence: [],
-        artifacts: [],
-        uncertainties: ["The delegate tool caught this failure before a worker report arrived."],
-      };
+      return failedReport(error instanceof Error ? error.message : String(error));
     }
-
-    return api.commit(async (tx) => {
-      const ledger = await tx.doc(LedgerDoc, rootConversationId);
-      const previous = ledger.works[work.id];
-      if (previous?.report !== undefined) {
-        return previous.report;
-      }
-      const record: WorkRecord = {
-        work: previous?.work ?? work,
-        status: report.status,
-        parentConversationId: previous?.parentConversationId ?? String(api.conversationId),
-        workerConversationId: String(childConversationId),
-        report,
-        updatedAt: now().toISOString(),
-      };
-      const workDocument = await tx.doc(WorkDoc, childConversationId);
-      workDocument.work = record.work;
-      workDocument.status = report.status;
-      workDocument.report = report;
-      ledger.works = { ...ledger.works, [work.id]: record };
-      await appendTimeline(tx, rootConversationId, {
-        type: "work",
-        itemId: work.id,
-        record,
-      });
-      return report;
-    }, context);
   }
+}
+
+async function ownedWorkerId(runtime: WorkerTaskRuntime, context: Context) {
+  let childId: ConversationId | undefined;
+  await runtime.commit(async (tx) => {
+    childId = (await tx.scanConversations({ ownerTaskId: runtime.taskId }, 1)).items[0]?.id;
+    return undefined;
+  }, context);
+  return childId;
+}
+
+function failedReport(summary: string): WorkerReport {
+  return {
+    status: "failed",
+    summary,
+    evidence: [],
+    artifacts: [],
+    uncertainties: ["The worker conversation remains in durable storage for inspection."],
+  };
 }
 
 export function assistantEntryText(
@@ -205,8 +263,4 @@ export function assistantEntryText(
     )
     .map((block) => block.text)
     .join("\n");
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === "AbortError" || error.name === "CanceledError");
 }

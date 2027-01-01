@@ -21,7 +21,6 @@ import type {
   RequestRecord,
   SurfaceArtifact,
   TaskRecord,
-  WorkerReport,
   WorkRecord,
 } from "@txtbx/protocol";
 import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
@@ -177,7 +176,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const delegateWorker = defineTool({
     name: DELEGATE_WORKER_TOOL,
     description:
-      "Delegate one bounded, self-contained piece of work to an isolated worker and wait for its structured report. The orchestrator has no direct file or shell tools.",
+      "Start one bounded, self-contained piece of work in an isolated worker. Returns only a start acknowledgement; read the report with list_works after the completion notice.",
     parameters: obj({
       objective: str({ description: "The concrete outcome the worker must produce." }),
       taskId: opt(str({ description: "ID of an existing task this work supports, if any." })),
@@ -197,7 +196,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
       ),
       maxTurns: opt(int({ minimum: 1, maximum: 200 })),
     }),
-    structuredOutputSchema: unsafe<WorkerReport>(),
+    structuredOutputSchema: obj({ workId: str(), status: oneOf(["started"]) }),
     replay: "safe",
     executionMode: "parallel",
     execute: async (args, api, context) => {
@@ -221,16 +220,9 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
           now: now(),
         },
       );
-      const report = await options.workerProvider.delegate(work, {
-        api,
-        context,
-        rootConversationId: options.rootConversationId(),
-      });
-      return {
-        output: [{ type: "text", text: JSON.stringify(report, null, 2) }],
-        structuredOutput: toJsonValue(report),
-        details: { workId: work.id, status: report.status },
-      };
+      await options.workerProvider.start(work, api, context);
+      const started = { workId: work.id, status: "started" };
+      return { ...structuredToolResult(started), details: started };
     },
   });
 
@@ -314,6 +306,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
 
   return defineExtension({
     name: "txtbx-orchestrator",
+    tasks: [options.workerProvider.task],
     tools: [
       listRequests,
       updateRequest,

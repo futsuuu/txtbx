@@ -52,7 +52,10 @@ export const RequestCreationKeysDoc = defineDoc<Record<string, string>>({
 
 // The live run failure is replaced by the next run. Remember which abort we
 // already projected so reopening before that run does not duplicate events.
-export const AbortProjectionDoc = defineDoc<{ taskId?: number }>({
+export const AbortProjectionDoc = defineDoc<{
+  taskId?: number;
+  pending?: { id: string; workStopped?: boolean };
+}>({
   kind: "txtbx.abort-projection",
   version: 1,
   scope: "conversation",

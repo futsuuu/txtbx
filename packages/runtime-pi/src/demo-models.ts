@@ -1,17 +1,13 @@
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import type { Models } from "@earendil-works/pi-ai";
+import type { FauxResponseFactory, Models } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { ModelRef } from "@txtbx/protocol";
 import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
-import { DELEGATE_WORKER_TOOL, PUBLISH_SURFACE_TOOL } from "./extensions.ts";
+import { DELEGATE_WORKER_TOOL, LIST_WORKS_TOOL, PUBLISH_SURFACE_TOOL } from "./extensions.ts";
+import { WORK_FINISHED_NOTICE } from "./worker-provider.ts";
 
 export const DEMO_MODEL: ModelRef = { provider: "faux", modelId: "txtbx-demo" };
 
-/**
- * Deterministic model script for smoke tests and the CLI --fake mode.
- * It exercises orchestrator -> worker -> surface publication -> synthesis
- * without credentials or network access.
- */
 export function createScriptedDemoModels({
   tokensPerSecond,
 }: { tokensPerSecond?: number } = {}): Models {
@@ -20,66 +16,90 @@ export function createScriptedDemoModels({
     ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
     models: [{ id: DEMO_MODEL.modelId, name: "txtbx demo", reasoning: true }],
   });
-  faux.setResponses([
-    fauxAssistantMessage(
-      fauxToolCall(DELEGATE_WORKER_TOOL, {
-        objective: "Inspect the workspace root and report what kind of project this appears to be.",
-        context: "This is a deterministic txtbx smoke run. Use read-only evidence.",
-        acceptanceCriteria: ["Name the evidence you inspected", "Return the required JSON report"],
-        capabilities: ["read", "bash"],
-        maxTurns: 8,
-      }),
-      { stopReason: "toolUse" },
-    ),
-    fauxAssistantMessage(fauxToolCall("read", { path: "README.md" }), { stopReason: "toolUse" }),
-    fauxAssistantMessage(
-      JSON.stringify({
-        status: "completed",
-        summary: "The workspace is a Vite+ pnpm monorepo for the txtbx headless harness prototype.",
-        evidence: [
-          {
-            kind: "observation",
-            summary:
-              "The scripted worker attempted to read README.md in its isolated conversation.",
-            reference: "txtbx demo",
-          },
-        ],
-        artifacts: [],
-        uncertainties: ["This report is scripted and does not prove a real model inspected files."],
-      }),
-    ),
-    fauxAssistantMessage(
-      fauxToolCall(PUBLISH_SURFACE_TOOL, {
-        format: OPENUI_SURFACE_FORMAT,
-        version: OPENUI_SURFACE_VERSION,
-        title: "txtbx work records",
-        payload: {
-          program:
-            'root = Stack(@Each(works, "row", Text(row.report.summary)))\nworks = Query("list_works", {})',
-        },
-        capabilities: [
-          {
-            name: "list_works",
-            capability: "txtbx.works.list",
-            effect: "query",
-            approval: "never",
-          },
-          {
-            name: "delegate_worker",
-            capability: "txtbx.worker.delegate",
-            effect: "mutation",
-            approval: "required",
-          },
-        ],
-      }),
-      { stopReason: "toolUse" },
-    ),
-    fauxAssistantMessage(
-      "Demo complete: the orchestrator delegated work to one isolated worker, received its structured report, and published an OpenUI surface artifact without giving the surface ambient authority.",
-    ),
-  ]);
+  const respond: FauxResponseFactory = ({ messages }) => {
+    // The root and worker can request their next steps in either order.
+    faux.appendResponses([respond]);
+    const last = messages.at(-1);
+    if (last?.role === "toolResult") {
+      switch (last.toolName) {
+        case "read":
+          return fauxAssistantMessage(
+            JSON.stringify({
+              status: "completed",
+              summary:
+                "The workspace is a Vite+ pnpm monorepo for the txtbx headless harness prototype.",
+              evidence: [
+                {
+                  kind: "observation",
+                  summary:
+                    "The scripted worker attempted to read README.md in its isolated conversation.",
+                  reference: "txtbx demo",
+                },
+              ],
+              artifacts: [],
+              uncertainties: [
+                "This report is scripted and does not prove a real model inspected files.",
+              ],
+            }),
+          );
+        case DELEGATE_WORKER_TOOL:
+          return fauxAssistantMessage("Worker started. I’ll read its report when it finishes.");
+        case LIST_WORKS_TOOL:
+          return call(PUBLISH_SURFACE_TOOL, {
+            format: OPENUI_SURFACE_FORMAT,
+            version: OPENUI_SURFACE_VERSION,
+            title: "txtbx work records",
+            payload: {
+              program:
+                'root = Stack(@Each(works, "row", Text(row.report.summary)))\nworks = Query("list_works", {})',
+            },
+            capabilities: [
+              {
+                name: "list_works",
+                capability: "txtbx.works.list",
+                effect: "query",
+                approval: "never",
+              },
+              {
+                name: "delegate_worker",
+                capability: "txtbx.worker.delegate",
+                effect: "mutation",
+                approval: "required",
+              },
+            ],
+          });
+        case PUBLISH_SURFACE_TOOL:
+          return fauxAssistantMessage(
+            "Demo complete: the orchestrator read the isolated worker’s report using list_works and published an OpenUI surface artifact without giving the surface ambient authority.",
+          );
+      }
+    }
+    if (last?.role === "user" && typeof last.content === "string") {
+      if (last.content.startsWith(WORK_FINISHED_NOTICE)) {
+        return call(LIST_WORKS_TOOL);
+      }
+      if (last.content.startsWith("New txtbx request:")) {
+        return fauxAssistantMessage("Request received.");
+      }
+      if (last.content.startsWith("You are a txtbx worker.")) {
+        return call("read", { path: "README.md" });
+      }
+    }
+    return call(DELEGATE_WORKER_TOOL, {
+      objective: "Inspect the workspace root and report what kind of project this appears to be.",
+      context: "This is a deterministic txtbx smoke run. Use read-only evidence.",
+      acceptanceCriteria: ["Name the evidence you inspected", "Return the required JSON report"],
+      capabilities: ["read", "bash"],
+      maxTurns: 8,
+    });
+  };
+  faux.setResponses([respond]);
 
   const models = createModels();
   models.setProvider(faux.provider);
   return models;
+}
+
+function call(name: string, args: Parameters<typeof fauxToolCall>[1] = {}) {
+  return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 }

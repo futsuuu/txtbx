@@ -228,13 +228,19 @@ it("returns the current request on replay, including its decline reason", async 
 it("lets a worker with no coding grants file a request, then triages it in a follow-up turn", async ({
   onTestFinished,
 }) => {
-  const { faux, runtime } = await openRuntime();
-  onTestFinished(() => runtime.close());
+  const { faux, runtime, worker } = await openRuntime();
+  let filed: (() => void) | undefined;
+  const requestFiled = new Promise<void>((resolve) => {
+    filed = resolve;
+  });
+  onTestFinished(async () => {
+    filed?.();
+    await runtime.close();
+  });
   const title = "Export sometimes hangs";
   const description = "Reproduced with an empty folder";
   let requestId = "";
-  faux.setResponses([
-    call(DELEGATE_WORKER_TOOL, { objective: "Review the import behavior", capabilities: [] }),
+  worker.setResponses([
     call(CREATE_REQUEST_TOOL, { title, description }),
     async (transcript) => {
       const request = parseWire(
@@ -248,6 +254,7 @@ it("lets a worker with no coding grants file a request, then triages it in a fol
       expect(inbox?.items).toMatchObject([
         { mode: "followUp", content: expect.stringContaining(request.id) },
       ]);
+      filed?.();
       return call(LIST_REQUESTS_TOOL);
     },
     (transcript) => {
@@ -263,7 +270,11 @@ it("lets a worker with no coding grants file a request, then triages it in a fol
         }),
       );
     },
-    ({ messages }) => {
+  ]);
+  faux.setResponses([
+    call(DELEGATE_WORKER_TOOL, { objective: "Review the import behavior", capabilities: [] }),
+    async ({ messages }) => {
+      await requestFiled;
       expect(
         messages.some(
           (message) => message.role === "user" && String(message.content).includes(requestId),
@@ -291,11 +302,14 @@ it("lets a worker with no coding grants file a request, then triages it in a fol
       });
     },
     fauxAssistantMessage("Triaged the follow-up"),
+    fauxAssistantMessage("Worker report available"),
   ]);
   const result = await runtime.run("Review import");
   expect(result.answer).toBe("Import review complete");
-  expect(Object.values(result.ledger.works)).toMatchObject([{ status: "completed" }]);
-  await runtime.root.waitForIdle(BACKGROUND_CONTEXT);
+  await runtime.waitForIdle();
+  expect(Object.values((await runtime.inspect()).ledger.works)).toMatchObject([
+    { status: "completed" },
+  ]);
   expect(await runtime.listRequests()).toMatchObject([
     { id: requestId, status: "declined", statusReason: "Duplicate" },
   ]);
@@ -306,16 +320,23 @@ async function openRuntime(now = () => new Date()) {
     provider: DEMO_MODEL.provider,
     models: [{ id: DEMO_MODEL.modelId, name: "Request triage" }],
   });
+  const workerModel = { provider: "faux-worker", modelId: "test" };
+  const worker = fauxProvider({
+    provider: workerModel.provider,
+    models: [{ id: "test", name: "Worker" }],
+  });
   const models = createModels();
   models.setProvider(faux.provider);
+  models.setProvider(worker.provider);
   const runtime = await openTxtbxRuntime({
     storage: createMemoryStorage(),
     models,
     cwd: process.cwd(),
     orchestratorModel: DEMO_MODEL,
+    workerModel,
     now,
   });
-  return { faux, runtime };
+  return { faux, runtime, worker };
 }
 
 function call(name: string, args: Parameters<typeof fauxToolCall>[1] = {}) {

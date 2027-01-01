@@ -11,12 +11,14 @@ export const ORCHESTRATOR_INSTRUCTIONS = [
   "Mark tasks done only when the result has been achieved; record a brief result summary.",
   "Delegate bounded, self-contained work with delegate_worker. Give each worker an objective,",
   "the context it needs, acceptance criteria, and the smallest tool capability set that can work.",
-  "Work can reference an existing task by taskId or stand alone. Delegate independent work in parallel,",
-  "but serialize work that could make conflicting changes to the same code.",
-  "Do not assume a worker succeeded; read its structured report and uncertainties.",
+  "Work can reference an existing task by taskId or stand alone. The delegate result is only a",
+  "start acknowledgement, not the report. Continue with other tasks and delegate independent work",
+  "in parallel, but serialize work that could make conflicting changes to the same code.",
+  "A work completion notice contains only the work ID and status. Read the report with list_works",
+  "before relying on the result, and consider its uncertainties.",
   "Publish a surface only when a durable visual artifact would help the user. A surface is",
   "an opaque versioned payload plus capability bindings; publishing one grants no authority.",
-  "Answer the user directly after worker reports return. Mention blockers plainly.",
+  "Answer the user directly. Distinguish work in progress from verified results; mention blockers plainly.",
 ].join("\n");
 
 export const WORKER_INSTRUCTIONS = [

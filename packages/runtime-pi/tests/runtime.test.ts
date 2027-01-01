@@ -33,14 +33,42 @@ describe("txtbx Pi Durable runtime", () => {
       });
       const result = await runtime.run("Inspect this workspace", { requestId: "demo-run" });
       expect(result.status).toBe("done");
-      expect(result.answer).toContain("Demo complete");
-
-      const workRecords = Object.values(result.ledger.works);
+      expect(result.answer).toContain("Worker started");
+      await runtime.waitForIdle();
+      const { ledger, surfaces: surfaceIndex } = await runtime.inspect();
+      const workRecords = Object.values(ledger.works);
       expect(workRecords).toHaveLength(1);
       const [workRecord] = workRecords;
       expect(workRecord.status).toBe("completed");
       expect(workRecord.work.capabilities).toEqual(["read", "bash"]);
       const workId = workRecord.work.id;
+      const { messages } = await runtime.root.context(BACKGROUND_CONTEXT);
+      expect(messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            role: "toolResult",
+            toolName: DELEGATE_WORKER_TOOL,
+            isError: false,
+            content: [
+              { type: "text", text: JSON.stringify({ workId, status: "started" }, null, 2) },
+            ],
+          }),
+          expect.objectContaining({
+            role: "user",
+            content: `Txtbx work finished: ${JSON.stringify({ workId, status: "completed" })}`,
+          }),
+          expect.objectContaining({
+            role: "toolResult",
+            toolName: "list_works",
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(workRecords, null, 2) }],
+          }),
+        ]),
+      );
+      expect(messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: expect.stringContaining("Demo complete") }],
+      });
       const workerHistory = await (await runtime.workerTimeline(workId))?.page();
       expect(workerHistory?.events.map(({ item }) => item.type)).toEqual([
         "worker.prompt",
@@ -49,8 +77,8 @@ describe("txtbx Pi Durable runtime", () => {
         "worker.message",
       ]);
 
-      expect(result.ledger).not.toHaveProperty("surfaces");
-      const surfaces = Object.values(result.surfaces);
+      expect(ledger).not.toHaveProperty("surfaces");
+      const surfaces = Object.values(surfaceIndex);
       expect(surfaces).toHaveLength(1);
       const [surface] = surfaces;
       expect(surface).toMatchObject({
@@ -256,7 +284,7 @@ describe("txtbx Pi Durable runtime", () => {
     ]);
   });
 
-  it("repairs the ledger and timeline on reopen if Pi settled an abort before txtbx recorded it", async ({
+  it("finishes the shared abort projection on reopen if Pi settled before txtbx recorded it", async ({
     onTestFinished,
   }) => {
     const directory = await mkdtemp(join(tmpdir(), "txtbx-abort-recovery-"));
@@ -270,16 +298,24 @@ describe("txtbx Pi Durable runtime", () => {
       fauxAssistantMessage(fauxToolCall(DELEGATE_WORKER_TOOL, { objective: "Start a worker" }), {
         stopReason: "toolUse",
       }),
-      fauxAssistantMessage("slow ".repeat(4000)),
+      fauxAssistantMessage("slow root ".repeat(4000)),
     ]);
+    const worker = fauxProvider({
+      provider: "faux-worker",
+      tokensPerSecond: 300,
+      models: [{ id: "test", name: "Slow worker" }],
+    });
+    worker.setResponses([fauxAssistantMessage("slow worker ".repeat(4000))]);
     const models = createModels();
     models.setProvider(faux.provider);
+    models.setProvider(worker.provider);
     const open = async () =>
       openTxtbxRuntime({
         storage: await openNodeSqliteStorage(join(directory, "state.sqlite")),
         models,
         cwd: directory,
         orchestratorModel: DEMO_MODEL,
+        workerModel: { provider: "faux-worker", modelId: "test" },
       });
 
     const original = await open();
@@ -288,13 +324,19 @@ describe("txtbx Pi Durable runtime", () => {
       await expect
         .poll(async () => Object.values((await original.inspect()).ledger.works))
         .toMatchObject([{ status: "running" }]);
-      // Simulate a stop after Pi's durable completion, before runtime.abort()
-      // would have updated the ledger and timeline.
-      await original.root.abort(BACKGROUND_CONTEXT);
+      const abort = original.root.abort.bind(original.root);
+      vi.spyOn(original.root, "abort").mockImplementationOnce(async (...args) => {
+        await abort(...args);
+        throw new Error("interrupted before projecting run.aborted");
+      });
+      await expect(original.abort()).rejects.toThrow("interrupted before projecting run.aborted");
       expect(await run).toMatchObject({ status: "unanswered", reason: "aborted" });
       expect(Object.values((await original.inspect()).ledger.works)).toMatchObject([
-        { status: "running" },
+        { status: "failed", error: "aborted" },
       ]);
+      expect(
+        (await original.timeline.page())?.events.some(({ item }) => item.type === "run.aborted"),
+      ).toBe(false);
     } finally {
       await original.close();
       await run;
@@ -421,18 +463,17 @@ describe("txtbx Pi Durable runtime", () => {
       });
     }
     await runtime.run("Inspect this workspace", { requestId: "history" });
+    await runtime.waitForIdle();
     await expect(
       runtime.run("Different prompt must not be logged", { requestId: "history" }),
     ).rejects.toThrow("requestId already used with a different prompt");
 
     const recent = await runtime.timeline.page();
-    expect(recent?.events.map(({ item }) => item.type)).toEqual([
-      "user.prompt",
-      "work",
-      "work",
-      "surface",
-      "orchestrator.message",
-    ]);
+    const recentTypes = recent?.events.map(({ item }) => item.type);
+    expect(recentTypes).toHaveLength(6);
+    expect(recentTypes?.slice(0, 2)).toEqual(["user.prompt", "work"]);
+    expect(recentTypes?.slice(-2)).toEqual(["surface", "orchestrator.message"]);
+    expect(recentTypes?.slice(2, 4).sort()).toEqual(["orchestrator.message", "work"]);
     expect(recent?.nextBefore).toEqual(recent?.events[0]?.cursor);
     const older = await runtime.timeline.page(recent?.nextBefore ?? undefined);
     expect(older?.events).toHaveLength(50);
@@ -462,6 +503,10 @@ describe("txtbx Pi Durable runtime", () => {
         provider: DEMO_MODEL.provider,
         models: [{ id: DEMO_MODEL.modelId, name: "txtbx demo", reasoning: true }],
       });
+      const worker = fauxProvider({
+        provider: "faux-worker",
+        models: [{ id: "test", name: "Worker" }],
+      });
       faux.setResponses([
         fauxAssistantMessage(
           fauxToolCall("delegate_worker", {
@@ -471,6 +516,10 @@ describe("txtbx Pi Durable runtime", () => {
           }),
           { stopReason: "toolUse" },
         ),
+        fauxAssistantMessage("Worker started"),
+        fauxAssistantMessage("Worker could not read outside the root."),
+      ]);
+      worker.setResponses([
         fauxAssistantMessage(fauxToolCall("read", { path: join(outside, "secret.txt") }), {
           stopReason: "toolUse",
         }),
@@ -486,16 +535,16 @@ describe("txtbx Pi Durable runtime", () => {
             uncertainties: [],
           }),
         ),
-        fauxAssistantMessage("Worker could not read outside the root."),
       ]);
       const models = createModels();
       models.setProvider(faux.provider);
+      models.setProvider(worker.provider);
       const runtime = await openTxtbxRuntime({
         storage: await openNodeSqliteStorage(join(directory, "state.sqlite")),
         models,
         cwd: root,
         orchestratorModel: DEMO_MODEL,
-        workerModel: DEMO_MODEL,
+        workerModel: { provider: "faux-worker", modelId: "test" },
         policy: {
           ...DEFAULT_CAPABILITY_POLICY,
           allowedWorkerCapabilities: ["read"],
@@ -504,8 +553,10 @@ describe("txtbx Pi Durable runtime", () => {
       });
       const result = await runtime.run("Read the secret", { requestId: "confine-run" });
       expect(result.status).toBe("done");
-      expect(JSON.stringify(result)).not.toContain("top-secret-value");
-      const [workRecord] = Object.values(result.ledger.works);
+      await runtime.waitForIdle();
+      const inspection = await runtime.inspect();
+      expect(JSON.stringify(inspection)).not.toContain("top-secret-value");
+      const [workRecord] = Object.values(inspection.ledger.works);
       expect(workRecord?.report?.status).toBe("blocked");
       await runtime.close();
     } finally {

@@ -23,8 +23,14 @@ it("manages tasks through tools and delegates linked and standalone work", async
     provider: DEMO_MODEL.provider,
     models: [{ id: DEMO_MODEL.modelId, name: "Task orchestrator" }],
   });
+  const workerModel = { provider: "faux-worker", modelId: "test" };
+  const worker = fauxProvider({
+    provider: workerModel.provider,
+    models: [{ id: "test", name: "Worker" }],
+  });
   const models = createModels();
   models.setProvider(faux.provider);
+  models.setProvider(worker.provider);
   const finishedReport = fauxAssistantMessage(
     JSON.stringify({
       status: "completed",
@@ -34,6 +40,7 @@ it("manages tasks through tools and delegates linked and standalone work", async
       uncertainties: [],
     }),
   );
+  worker.setResponses([finishedReport, finishedReport]);
   const invalidTaskId = "constructor";
   const initialTime = "2027-01-01T00:00:00.000Z";
   const updatedTime = "2027-01-02T00:00:00.000Z";
@@ -66,10 +73,16 @@ it("manages tasks through tools and delegates linked and standalone work", async
         capabilities: [],
       });
     },
-    finishedReport,
     call(DELEGATE_WORKER_TOOL, { objective: "Standalone work", capabilities: [] }),
-    finishedReport,
-    call(LIST_WORKS_TOOL),
+    fauxAssistantMessage("Workers started"),
+    async () => {
+      await expect
+        .poll(async () =>
+          Object.values((await runtime.inspect()).ledger.works).map(({ status }) => status),
+        )
+        .toEqual(["completed", "completed"]);
+      return call(LIST_WORKS_TOOL);
+    },
     (transcript) => {
       const works: unknown = JSON.parse(resultText(transcript, LIST_WORKS_TOOL));
       expect(works).toMatchObject([
@@ -87,18 +100,22 @@ it("manages tasks through tools and delegates linked and standalone work", async
     },
     call(LIST_TASKS_TOOL),
     fauxAssistantMessage("Complete"),
+    fauxAssistantMessage("Both reports read"),
   ]);
   const runtime = await openTxtbxRuntime({
     storage: createMemoryStorage(),
     models,
     cwd: process.cwd(),
     orchestratorModel: DEMO_MODEL,
+    workerModel,
     now: () => new Date(currentTime),
   });
   onTestFinished(() => runtime.close());
   const run = await runtime.run("Manage the result and coordinate workers");
-  expect(run).toMatchObject({ status: "done", answer: "Complete" });
-  const task = run.ledger.tasks[createdId];
+  expect(run).toMatchObject({ status: "done", answer: "Workers started" });
+  await runtime.waitForIdle();
+  const { ledger } = await runtime.inspect();
+  const task = ledger.tasks[createdId];
   expect(task).toEqual({
     id: createdId,
     title: "Result shipped",
@@ -112,7 +129,7 @@ it("manages tasks through tools and delegates linked and standalone work", async
   const transcript = await runtime.root.context(BACKGROUND_CONTEXT);
   expect(JSON.parse(resultText(transcript, UPDATE_TASK_TOOL))).toEqual(task);
   expect(JSON.parse(resultText(transcript, LIST_TASKS_TOOL))).toEqual([task]);
-  const works = Object.values(run.ledger.works);
+  const works = Object.values(ledger.works);
   expect(works).toHaveLength(2);
   expect(works.find(({ work }) => work.objective === "Standalone work")?.work).not.toHaveProperty(
     "taskId",

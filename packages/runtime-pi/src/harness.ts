@@ -15,7 +15,6 @@ import {
 } from "@earendil-works/pi-durable";
 import type {
   Conversation,
-  ConversationId,
   Harness as PiHarness,
   Report,
   Storage,
@@ -56,13 +55,7 @@ import type {
   TxtbxRunResult,
   WorkerTimelineItem,
 } from "@txtbx/protocol";
-import {
-  AbortProjectionDoc,
-  LedgerDoc,
-  RunRequestsDoc,
-  SurfaceArtifactsDoc,
-  WorkDoc,
-} from "./documents.ts";
+import { AbortProjectionDoc, LedgerDoc, RunRequestsDoc, SurfaceArtifactsDoc } from "./documents.ts";
 import {
   createCapabilityGuardExtension,
   createOrchestratorExtension,
@@ -79,7 +72,12 @@ import {
   trackPartials,
 } from "./timeline.ts";
 import type { TimelineLog } from "./timeline.ts";
-import { assistantEntryText, PiDurableWorkerProvider } from "./worker-provider.ts";
+import {
+  assistantEntryText,
+  PiDurableWorkerProvider,
+  WORK_FINISHED_ENTRY,
+  WORKER_TASK_KIND,
+} from "./worker-provider.ts";
 
 export type TxtbxRuntimeOptions = {
   readonly storage: Storage;
@@ -91,7 +89,7 @@ export type TxtbxRuntimeOptions = {
   readonly workerThinkingLevel?: ThinkingLevel;
   readonly policy?: CapabilityPolicy;
   readonly orchestratorMaxTurns?: number;
-  /** Default true. False skips startup configuration and resumption; "on_run" defers them until run. */
+  /** Default true. False defers scheduling; "on_run" also resumes pending worker activity on open. */
   readonly resume?: boolean | "on_run";
   readonly now?: () => Date;
   readonly onReport?: (report: Report) => void;
@@ -133,6 +131,7 @@ export interface TxtbxRuntime {
   ): Promise<TimelineLog<WorkerTimelineItem, { workId: string }> | undefined>;
   run(prompt: string, options?: { readonly requestId?: string }): Promise<TxtbxRunResult>;
   abort(): Promise<TxtbxAbortResult>;
+  waitForIdle(): Promise<void>;
   runState(): Promise<RunState>;
   inspect(): Promise<TxtbxInspection>;
   listTasks(): Promise<Array<TaskRecord>>;
@@ -168,6 +167,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   const workerExtension = createWorkerExtension({ rootConversation, now });
   const guardExtension = createCapabilityGuardExtension({ policy, rootCwd: cwd });
   const workerProvider = new PiDurableWorkerProvider({
+    rootConversation,
     workerExtension,
     guardExtension,
     ...(options.workerThinkingLevel === undefined
@@ -228,19 +228,25 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   // Finish a durable abort if the process stopped mid-cascade, then project
   // the outcome before a new run can replace the failure. A restart mark by
   // itself is not a user abort and follows Pi's normal recovery path.
-  const interruptedRun = (await harness.snapshot(LiveDoc, root.id, context))?.run;
-  if (interruptedRun !== undefined) {
-    const task = await harness.getTask(interruptedRun.taskId, context);
-    if (task?.abortRequested && task.abortReason !== "restart") {
-      await root.abort(context);
-    }
+  const projection = await harness.snapshot(AbortProjectionDoc, root.id, context);
+  const live = await harness.snapshot(LiveDoc, root.id, context);
+  const interruptedTask =
+    live?.run === undefined ? undefined : await harness.getTask(live.run.taskId, context);
+  if (projection?.pending !== undefined) {
+    await root.abort(context, { background: true });
+  } else if (interruptedTask?.abortRequested && interruptedTask.abortReason !== "restart") {
+    await root.abort(context);
   }
   await recordAbort();
-  if (options.resume === undefined || options.resume === true) {
-    await root.configure(rootAgent, context);
+  let deferredConfiguration: Promise<void> | undefined;
+  if (
+    options.resume === undefined ||
+    options.resume === true ||
+    (options.resume === "on_run" && (await hasWorkerRecovery()))
+  ) {
+    await (deferredConfiguration = root.configure(rootAgent, context));
     harness.resume();
   }
-  let deferredConfiguration: Promise<void> | undefined;
   let admission = Promise.resolve();
 
   // Serialize prompt admission with abort, not the runs themselves. In
@@ -260,41 +266,51 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     }
   }
 
+  async function hasWorkerRecovery(): Promise<boolean> {
+    const { tasks, submissions } = await harness.inspect(context);
+    if (tasks.some(({ record }) => record.kind === WORKER_TASK_KIND)) {
+      return true;
+    }
+    return root.commit(async (tx) => {
+      const inbox = await tx.doc(InboxDoc, root.id);
+      if (
+        inbox.items.some(
+          (item) => item.mode === "followUp" && item.entry?.kind === WORK_FINISHED_ENTRY,
+        )
+      ) {
+        return true;
+      }
+      for (const submission of submissions) {
+        if (
+          submission.conversationId === root.id &&
+          submission.type === "input" &&
+          submission.status === "placed" &&
+          (await tx.entry(submission.entry))?.kind === WORK_FINISHED_ENTRY
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }, context);
+  }
+
   function recordAbort(): Promise<boolean> {
     return root.commit(async (tx) => {
       const failure = (await tx.doc(LiveDoc, root.id)).runFailure;
-      if (failure?.reason !== "aborted") {
-        return false;
-      }
       const projection = await tx.doc(AbortProjectionDoc, root.id);
-      if (projection.taskId === failure.taskId) {
+      const pending = projection.pending;
+      delete projection.pending;
+      let abortId: string | number | undefined;
+      if (failure?.reason === "aborted" && projection.taskId !== failure.taskId) {
+        projection.taskId = failure.taskId;
+        abortId = failure.taskId;
+      } else if (pending?.workStopped) {
+        abortId = pending.id;
+      }
+      if (abortId === undefined) {
         return false;
       }
-      projection.taskId = failure.taskId;
-      const ledger = await tx.doc(LedgerDoc, root.id);
-      for (const [id, record] of Object.entries(ledger.works)) {
-        if (record.status !== "running") {
-          continue;
-        }
-        const failed = {
-          ...record,
-          status: "failed" as const,
-          error: "aborted",
-          updatedAt: now().toISOString(),
-        };
-        ledger.works[id] = failed;
-        if (record.workerConversationId !== undefined) {
-          // The provider writes this field from a real child conversation ID.
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-          const childId = Number(record.workerConversationId) as ConversationId;
-          (await tx.doc(WorkDoc, childId)).status = "failed";
-        }
-        await appendTimeline(tx, root.id, { type: "work", itemId: id, record: failed });
-      }
-      await appendTimeline(tx, root.id, {
-        type: "run.aborted",
-        itemId: `abort-${failure.taskId}`,
-      });
+      await appendTimeline(tx, root.id, { type: "run.aborted", itemId: `abort-${abortId}` });
       return true;
     }, context);
   }
@@ -446,21 +462,45 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
 
     abort() {
       return admit(async () => {
-        const live = await harness.snapshot(LiveDoc, root.id, context);
-        if (live?.run === undefined) {
-          const { submissions } = await harness.inspect(context);
-          if (
-            !submissions.some((item) => item.conversationId === root.id && item.type === "input")
-          ) {
-            return { status: "idle" };
+        const pending = await root.commit(async (tx) => {
+          const projection = await tx.doc(AbortProjectionDoc, root.id);
+          if (projection.pending !== undefined) {
+            return true;
           }
+          const live = await tx.doc(LiveDoc, root.id);
+          const inbox = await tx.doc(InboxDoc, root.id);
+          const { works } = await tx.doc(LedgerDoc, root.id);
+          if (
+            live.run === undefined &&
+            !inbox.items.some((item) => item.mode !== "write") &&
+            !Object.values(works).some((record) => record.status === "running")
+          ) {
+            return false;
+          }
+          // Retain the abort intent until the cascade and its projection settle.
+          projection.pending = { id: randomUUID() };
+          return true;
+        }, context);
+        if (!pending) {
+          return { status: "idle" };
         }
-        // Delegates and their child conversations are owned by this run. Pi
-        // marks them, withdraws queued inputs, and waits for the cascade to end.
-        const { withdrawn } = await root.abort(context);
+        const { withdrawn } = await root.abort(context, { background: true });
         const recorded = await recordAbort();
         return { status: recorded || withdrawn.length > 0 ? "aborted" : "idle" };
       });
+    },
+
+    async waitForIdle() {
+      // The standalone host must keep the runtime open for notices admitted
+      // by workers after the original prompt settles.
+      for (;;) {
+        await root.waitForIdle(context);
+        const { tasks } = await harness.inspect(context);
+        if (tasks.length === 0) {
+          return;
+        }
+        await Promise.all(tasks.map(({ record }) => harness.waitForTask(record.id, context)));
+      }
     },
 
     runState() {
