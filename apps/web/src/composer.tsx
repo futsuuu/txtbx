@@ -7,6 +7,7 @@ export function Composer(props: {
   showPrompt: boolean;
   connected: boolean;
   running: boolean;
+  workRunning?: boolean;
 }) {
   const [draft, setDraft] = createSignal("");
   const [sending, setSending] = createSignal(false);
@@ -93,7 +94,7 @@ export function Composer(props: {
         </div>
         <Show when={error()}>{(message) => <p role="alert">{message()}</p>}</Show>
       </div>
-      <Show when={props.running || aborting()}>
+      <Show when={props.running || (props.connected && props.workRunning) || aborting()}>
         <button type="button" disabled={aborting()} onClick={() => void abort()}>
           Abort
         </button>

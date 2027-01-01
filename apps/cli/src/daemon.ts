@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { access } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
@@ -95,6 +96,9 @@ export async function startDaemon({
       throw new Error("daemon did not bind a TCP address");
     }
     const urlHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
+    for (const project of registry.list()) {
+      void recoverProject(project);
+    }
     return {
       url: `http://${urlHost}:${address.port}`,
       loopback: address.address === "::1" || /^(?:::ffff:)?127\./.test(address.address),
@@ -157,6 +161,19 @@ export async function startDaemon({
     });
     runtimes.set(project.id, opening);
     return opening;
+  }
+
+  async function recoverProject(project: ProjectRecord): Promise<void> {
+    try {
+      await access(registry.databasePath(project.id));
+    } catch {
+      return;
+    }
+    if (closing === undefined) {
+      await runtimeFor(project).catch((error: unknown) => {
+        console.error(`[txtbx daemon] Could not reopen project ${project.id}:`, error);
+      });
+    }
   }
 
   async function openProjectRuntime(project: ProjectRecord): Promise<TxtbxRuntime> {

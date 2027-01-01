@@ -24,6 +24,7 @@ import {
   RunStateSchema,
   TextClearSchema,
   TextDeltaSchema,
+  TimelineEventSchema,
   TimelinePageSchema,
   TimelineSnapshotSchema,
   TxtbxAbortResultSchema,
@@ -778,80 +779,131 @@ describe("txtbx daemon", () => {
     });
   });
 
-  it("cascades abort to a streaming worker, records its failure, and runs again without restarting", async ({
-    onTestFinished,
-  }) => {
-    const { projectUrl, runtime } = await openDaemon(
-      onTestFinished,
-      undefined,
-      undefined,
-      longResponseModels([
-        fauxAssistantMessage(
-          fauxToolCall(DELEGATE_WORKER_TOOL, { objective: "Start a slow worker" }),
-          { stopReason: "toolUse" },
-        ),
-        fauxAssistantMessage("word ".repeat(4000)),
-        fauxAssistantMessage("Fresh answer in the same daemon"),
-      ]),
-    );
-    const root = await openEvents(projectUrl, onTestFinished);
-    await root();
-    const run = post(projectUrl, "/run", { prompt: "Delegate and wait" });
-    expect((await root()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
-    expect((await root()).data).toMatchObject(
-      eventWithItem({ type: "work", record: { status: "running" } }),
-    );
-    const [id] = Object.keys((await runtime.inspect()).ledger.works);
-    const worker = await openEvents(projectUrl, onTestFinished, undefined, `/works/${id}/events`);
-    const snapshot = await worker();
-    assert(
-      typeof snapshot.data === "object" && snapshot.data !== null && "partial" in snapshot.data,
-    );
-    let partial = snapshot.data.partial;
-    if (partial === null) {
+  it.for([true, false])(
+    "aborts a streaming worker, with an active root turn: %s",
+    async (activeRoot, { onTestFinished }) => {
+      const directory = await mkdtemp(join(tmpdir(), "txtbx-worker-abort-"));
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const openStorage = () => openNodeSqliteStorage(join(directory, "state.sqlite"));
+      const stream: FauxResponseStep = ({ messages }) => {
+        const last = messages.at(-1);
+        const isWorker =
+          last?.role === "user" && String(last.content).startsWith("You are a txtbx worker.");
+        return fauxAssistantMessage(
+          isWorker || activeRoot ? "word ".repeat(4000) : "Worker started",
+        );
+      };
+      const original = await openDaemon(
+        onTestFinished,
+        undefined,
+        await openStorage(),
+        longResponseModels([
+          fauxAssistantMessage(
+            fauxToolCall(DELEGATE_WORKER_TOOL, { objective: "Start a slow worker" }),
+            { stopReason: "toolUse" },
+          ),
+          stream,
+          stream,
+          fauxAssistantMessage("Fresh answer in the same daemon"),
+        ]),
+      );
+      const { projectUrl, runtime } = original;
+      const root = await openEvents(projectUrl, onTestFinished);
+      await root();
+      const run = post(projectUrl, "/run", { prompt: "Start a worker" });
+      expect((await root()).data).toMatchObject(eventWithItem({ type: "user.prompt" }));
+      expect((await root()).data).toMatchObject(
+        eventWithItem({ type: "work", record: { status: "running" } }),
+      );
+      const [id] = Object.keys((await runtime.inspect()).ledger.works);
+      const worker = await openEvents(projectUrl, onTestFinished, undefined, `/works/${id}/events`);
+      const snapshot = await worker();
+      assert(
+        typeof snapshot.data === "object" && snapshot.data !== null && "partial" in snapshot.data,
+      );
+      let partial = snapshot.data.partial;
+      if (partial === null) {
+        let frame = await worker();
+        while (frame.event !== "text.delta") {
+          frame = await worker();
+        }
+        partial = readDelta(frame);
+      }
+      assert(typeof partial === "object" && partial !== null && "itemId" in partial);
+
+      if (activeRoot) {
+        await expect.poll(() => runtime.timeline.currentPartial()).not.toBeNull();
+      } else {
+        expect(await (await run).json()).toMatchObject({
+          status: "done",
+          answer: "Worker started",
+          ledger: { works: { [id]: { status: "running" } } },
+        });
+        expect((await nextDurableEvent(root)).data).toMatchObject(
+          eventWithItem({ type: "orchestrator.message", text: "Worker started" }),
+        );
+        expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
+      }
+      await expectAbort(projectUrl, "aborted");
+      if (activeRoot) {
+        expect(await (await run).json()).toMatchObject({
+          status: "unanswered",
+          reason: "aborted",
+          ledger: { works: { [id]: { status: "failed", error: "aborted" } } },
+        });
+      }
+      expect((await nextDurableEvent(root)).data).toMatchObject(
+        eventWithItem({
+          type: "work",
+          itemId: id,
+          record: { status: "failed", error: "aborted" },
+        }),
+      );
+      expect((await nextDurableEvent(root)).data).toMatchObject(
+        eventWithItem({ type: "run.aborted" }),
+      );
       let frame = await worker();
-      while (frame.event !== "text.delta") {
+      while (frame.event !== "text.clear") {
         frame = await worker();
       }
-      partial = readDelta(frame);
-    }
-    assert(typeof partial === "object" && partial !== null && "itemId" in partial);
+      expect(parseWire(TextClearSchema, frame.data)).toEqual({ itemId: partial.itemId });
+      expect(await runtime.inspect()).toMatchObject({
+        liveTasks: 0,
+        queuedSubmissions: 0,
+        partial: null,
+      });
+      worker.abort();
+      root.abort();
 
-    await expectAbort(projectUrl, "aborted");
-    expect(await (await run).json()).toMatchObject({
-      status: "unanswered",
-      reason: "aborted",
-      ledger: { works: { [id]: { status: "failed", error: "aborted" } } },
-    });
-    expect((await nextDurableEvent(root)).data).toMatchObject(
-      eventWithItem({
-        type: "work",
-        itemId: id,
-        record: { status: "failed", error: "aborted" },
-      }),
-    );
-    expect((await nextDurableEvent(root)).data).toMatchObject(
-      eventWithItem({ type: "run.aborted" }),
-    );
-    let frame = await worker();
-    while (frame.event !== "text.clear") {
-      frame = await worker();
-    }
-    expect(parseWire(TextClearSchema, frame.data)).toEqual({ itemId: partial.itemId });
-    expect(await runtime.inspect()).toMatchObject({
-      liveTasks: 0,
-      queuedSubmissions: 0,
-      partial: null,
-    });
-    worker.abort();
-    root.abort();
-
-    const fresh = await post(projectUrl, "/run", { prompt: "New prompt without restart" });
-    expect(await fresh.json()).toMatchObject({
-      status: "done",
-      answer: "Fresh answer in the same daemon",
-    });
-  });
+      const fresh = await post(projectUrl, "/run", { prompt: "New prompt without restart" });
+      expect(await fresh.json()).toMatchObject({
+        status: "done",
+        answer: "Fresh answer in the same daemon",
+        ledger: { works: { [id]: { status: "failed", error: "aborted" } } },
+      });
+      await expectAbort(projectUrl, "idle");
+      const history = await runtime.timeline.page();
+      await original.close();
+      const reopened = await openDaemon(
+        onTestFinished,
+        undefined,
+        await openStorage(),
+        longResponseModels([fauxAssistantMessage("Fresh answer after restart")]),
+      );
+      expect(await reopened.runtime.timeline.page()).toEqual(history);
+      expect(await reopened.runtime.inspect()).toMatchObject({
+        liveTasks: 0,
+        queuedSubmissions: 0,
+        ledger: { works: { [id]: { status: "failed", error: "aborted" } } },
+      });
+      const afterRestart = await post(reopened.projectUrl, "/run", { prompt: "New after restart" });
+      expect(await afterRestart.json()).toMatchObject({
+        status: "done",
+        answer: "Fresh answer after restart",
+        ledger: { works: { [id]: { status: "failed", error: "aborted" } } },
+      });
+    },
+  );
 
   it("uses the stored surface principal and reports a missing executor on approval", async ({
     onTestFinished,
@@ -867,12 +919,17 @@ describe("txtbx daemon", () => {
     const result = parseWire(TxtbxRunResultSchema, await run.json());
     expect(result).toMatchObject({
       status: "done",
-      answer: expect.stringContaining("Demo complete"),
+      answer: expect.stringContaining("Worker started"),
     });
+    await runtime.waitForIdle();
+    const { ledger, surfaces } = await runtime.inspect();
     const duplicate = await runDemo();
     expect(duplicate.status).toBe(200);
-    expect(await duplicate.json()).toEqual(result);
-    const [surface] = Object.values(result.surfaces);
+    expect(await duplicate.json()).toEqual({ ...result, ledger, surfaces });
+    expect(
+      (await runtime.timeline.page())?.events.filter(({ item }) => item.type === "user.prompt"),
+    ).toHaveLength(1);
+    const [surface] = Object.values(surfaces);
     const query = await post(projectUrl, "/invoke", {
       surfaceId: surface.id,
       tool: "list_works",
@@ -1198,17 +1255,16 @@ describe("txtbx daemon", () => {
     expect(started.data).toMatchObject(
       eventWithItem({ type: "work", record: { status: "running" } }),
     );
-    const finished = await nextEvent();
+    const updates = [
+      (await nextDurableEvent(nextEvent)).data,
+      (await nextDurableEvent(nextEvent)).data,
+    ];
     const [workRecord] = Object.values((await runtime.inspect()).ledger.works);
     expect(started.data).toMatchObject(eventWithItem({ itemId: workRecord.work.id }));
-    expect(finished.data).toMatchObject(
-      eventWithItem({
-        type: "work",
-        itemId: workRecord.work.id,
-        record: { status: "completed" },
-      }),
+    expectDemoWorkUpdates(updates, workRecord.work.id);
+    expect((await nextDurableEvent(nextEvent)).data).toMatchObject(
+      eventWithItem({ type: "surface" }),
     );
-    expect((await nextEvent()).data).toMatchObject(eventWithItem({ type: "surface" }));
     expect((await nextDurableEvent(nextEvent)).data).toMatchObject(
       eventWithItem({
         type: "orchestrator.message",
@@ -1327,11 +1383,9 @@ describe("txtbx daemon", () => {
     );
     worker.abort();
 
-    const finished = await root();
-    expect(finished.data).toMatchObject(
-      eventWithItem({ type: "work", record: { status: "completed" } }),
-    );
-    const surface = await root();
+    const updates = [(await nextDurableEvent(root)).data, (await nextDurableEvent(root)).data];
+    expectDemoWorkUpdates(updates, workId);
+    const surface = await nextDurableEvent(root);
     expect(surface.data).toMatchObject(eventWithItem({ type: "surface" }));
     const firstDelta = readDelta(await root());
     expect(firstDelta.offset).toBe(0);
@@ -1426,7 +1480,7 @@ describe("txtbx daemon", () => {
       events: [
         eventWithItem({ type: "user.prompt" }),
         started.data,
-        finished.data,
+        ...updates,
         surface.data,
         answer.data,
       ],
@@ -1735,6 +1789,7 @@ describe("txtbx daemon", () => {
       "http://127.0.0.1:1",
     );
     expect(JSON.parse(run.stdout)).toMatchObject({ status: "done" });
+    await runtime.waitForIdle();
     const abort = await cli(["abort"], daemon.url);
     expect(JSON.parse(abort.stdout)).toEqual({ status: "idle" });
     const inspection = await cli(["inspect"], daemon.url);
@@ -1881,6 +1936,17 @@ function publish(runtime: TxtbxRuntime, title: string) {
 
 function eventWithItem(item: object) {
   return { item };
+}
+
+function expectDemoWorkUpdates(updates: ReadonlyArray<unknown>, workId: string) {
+  const items = updates.map((value) => parseWire(TimelineEventSchema, value).item);
+  expect(items.find(({ type }) => type === "work")).toMatchObject({
+    itemId: workId,
+    record: { status: "completed" },
+  });
+  expect(items.find(({ type }) => type === "orchestrator.message")).toMatchObject({
+    text: expect.stringContaining("Worker started"),
+  });
 }
 
 async function openEvents(

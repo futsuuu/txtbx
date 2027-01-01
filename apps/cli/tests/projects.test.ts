@@ -29,8 +29,10 @@ import {
   createMemoryStorage,
   createScriptedDemoModels,
   DEMO_MODEL,
+  openNodeSqliteStorage,
   openTxtbxRuntime,
 } from "@txtbx/runtime-pi";
+import type { TxtbxRuntime } from "@txtbx/runtime-pi";
 import { expect, it, vi } from "vite-plus/test";
 import { startDaemon } from "../src/daemon.ts";
 import { openCliDaemon } from "../src/main.ts";
@@ -109,8 +111,12 @@ it("persists the registry and isolates project tasks, works, surfaces, and timel
   expect(result.status, result.reason).toBe("done");
   const [workId] = Object.keys(result.ledger.works);
   expect(workId).toBeDefined();
-  const [surfaceId] = Object.keys(result.surfaces);
-  expect(surfaceId).toBeDefined();
+  await expect
+    .poll(async () => Object.keys((await inspect(firstUrl)).surfaces), { timeout: 5000 })
+    .toHaveLength(1);
+  const updated = await inspect(firstUrl);
+  const [surfaceId] = Object.keys(updated.surfaces);
+  expect(updated.ledger.works[workId]?.status).toBe("completed");
   const submission = { title: "Only in first", requestId: "same-key" };
   const requestResponse = await post(firstUrl, "/requests", submission);
   expect(requestResponse.status).toBe(201);
@@ -150,9 +156,64 @@ it("persists the registry and isolates project tasks, works, surfaces, and timel
   );
   expect(await getJson(`${restarted.url}/projects/${first.id}/requests`)).toEqual([request]);
   expect((await inspect(`${restarted.url}/projects/${first.id}`)).ledger.works).toEqual(
-    result.ledger.works,
+    updated.ledger.works,
   );
   expect(await getJson(`${restarted.url}/projects/${second.id}/requests`)).toEqual([secondRequest]);
+});
+
+it("reopens a project with running work at daemon startup without an API request", async ({
+  onTestFinished,
+}) => {
+  const directory = await temporaryDirectory(onTestFinished);
+  const stateDirectory = join(directory, "state");
+  const root = join(directory, "project");
+  await mkdir(root);
+  async function start(slow: boolean) {
+    let runtime: TxtbxRuntime | undefined;
+    const daemon = await startDaemon({
+      stateDirectory,
+      port: 0,
+      async openRuntime(project, databasePath) {
+        runtime = await openTxtbxRuntime({
+          storage: await openNodeSqliteStorage(databasePath),
+          cwd: project.root,
+          models: createScriptedDemoModels(slow ? { tokensPerSecond: 110 } : {}),
+          orchestratorModel: DEMO_MODEL,
+          resume: "on_run",
+        });
+        return runtime;
+      },
+    });
+    onTestFinished(daemon.close);
+    return { ...daemon, runtime: () => runtime };
+  }
+  const original = await start(true);
+  const registration = await post(original.url, "/projects", { name: "Recovery", root });
+  const project = parseWire(ProjectRecordSchema, await registration.json());
+  const run = await post(`${original.url}/projects/${project.id}`, "/run", {
+    prompt: "Start work",
+  });
+  const result = parseWire(TxtbxRunResultSchema, await run.json());
+  expect(result).toMatchObject({
+    status: "done",
+    answer: expect.stringContaining("Worker started"),
+  });
+  const [workId] = Object.keys(result.ledger.works);
+  expect(result.ledger.works[workId]?.status).toBe("running");
+  await original.close();
+
+  const restarted = await start(false);
+  await expect
+    .poll(async () => (await restarted.runtime()?.timeline.page())?.events.at(-1)?.item)
+    .toMatchObject({
+      type: "orchestrator.message",
+      text: expect.stringContaining("Demo complete"),
+    });
+  const recovered = await restarted.runtime()?.inspect();
+  expect(recovered?.ledger.works).toMatchObject({
+    [workId]: { status: "completed", report: { status: "completed" } },
+  });
+  expect(Object.keys(recovered?.ledger.works ?? {})).toEqual([workId]);
 });
 
 it("rejects a state directory inside a project at registration and startup, even through a symlink", async ({

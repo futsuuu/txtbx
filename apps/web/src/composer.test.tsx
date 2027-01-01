@@ -48,6 +48,24 @@ test("retries the same submission after losing a run response", async () => {
   expect(findButton(container, "Retry send")).toBeUndefined();
 });
 
+test("offers Abort without labeling a new prompt queued when only a worker is running", () => {
+  const [workRunning, setWorkRunning] = createSignal(true);
+  const container = mount(() => (
+    <Composer
+      projectPath={projectPath}
+      showPrompt
+      connected
+      running={false}
+      workRunning={workRunning()}
+    />
+  ));
+  expect(button(container, "Abort").disabled).toBe(false);
+  expect(button(container, "Send").textContent).toBe("Send");
+  setWorkRunning(false);
+  flush();
+  expect(findButton(container, "Abort")).toBeUndefined();
+});
+
 test("keeps Abort available during a run started elsewhere, even with the prompt hidden", async () => {
   const abort = Promise.withResolvers<Response>();
   const fetch = vi.fn().mockReturnValue(abort.promise);

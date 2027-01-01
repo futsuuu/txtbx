@@ -26,6 +26,9 @@ function ProjectWorkspace(props: { projectPath: string }) {
   const projectPath = props.projectPath;
   const feed = useTimeline(projectPath, rootSchemas);
   const running = createMemo(() => isRunning(feed.state().runState));
+  const workRunning = createMemo(() =>
+    [...feed.state().works.values()].some(({ status }) => status === "running"),
+  );
   const requests = createMemo(() => feed.state().requests);
   const tasks = createMemo(() => feed.state().tasks);
   const [selectedWorkId, selectWork] = createSignal<string>();
@@ -77,6 +80,7 @@ function ProjectWorkspace(props: { projectPath: string }) {
         showPrompt={selectedWorkId() === undefined}
         connected={feed.connected() && feed.state().runState !== null}
         running={running()}
+        workRunning={workRunning()}
       />
     </>
   );
