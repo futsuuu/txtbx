@@ -1,5 +1,12 @@
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, stat } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+
+export async function tightenFile(handle: FileHandle): Promise<void> {
+  if ((await handle.stat()).mode & 0o7177) {
+    await handle.chmod(0o600);
+  }
+}
 
 export async function tightenDirectory(path: string): Promise<void> {
   if ((await stat(path)).mode & 0o7077) {

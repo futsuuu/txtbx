@@ -14,6 +14,7 @@ import {
   openStateFile,
   syncDirectory,
   tightenDirectory,
+  tightenFile,
 } from "./state-files.ts";
 
 type CredentialFile = Record<string, Credential>;
@@ -91,9 +92,7 @@ export class FileCredentialStore implements CredentialStore {
     }
     try {
       await tightenDirectory(dirname(this.#path));
-      if ((await handle.stat()).mode & 0o7177) {
-        await handle.chmod(0o600);
-      }
+      await tightenFile(handle);
       const parsed: unknown = JSON.parse(await handle.readFile("utf8"));
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
         return credentials;

@@ -2,6 +2,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { DEFAULT_CAPABILITY_POLICY, isJsonValue } from "@txtbx/core";
@@ -28,6 +29,7 @@ import { AuthService } from "./auth-service.ts";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, startDaemon } from "./daemon.ts";
 import { createDaemonClient } from "./daemon-client.ts";
 import type { TxtbxClient } from "./daemon-client.ts";
+import { loadInstallationId } from "./installation-id.ts";
 import { canonicalPath, defaultStateDirectory, stateIsInsideRoot } from "./state-directory.ts";
 
 type Options = {
@@ -160,12 +162,18 @@ export function openCliDaemon(argv: Array<string>) {
 }
 
 async function openConfiguredDaemon(options: Options) {
+  options.stateDirectory = await canonicalPath(options.stateDirectory);
   const { models, credentials } = createCliModels(options);
   const daemon = await startDaemon({
     host: options.host,
     port: options.port,
     stateDirectory: options.stateDirectory,
-    auth: new AuthService(models, credentials),
+    async openAuth() {
+      const installationId = options.fake
+        ? randomUUID()
+        : await loadInstallationId(options.stateDirectory);
+      return new AuthService(models, credentials, installationId);
+    },
     openRuntime: (project, databasePath) =>
       openRuntime(options, models, project.root, databasePath),
   });
@@ -314,7 +322,9 @@ function localClient(runtime: TxtbxRuntime): TxtbxClient {
 }
 
 function createCliModels(options: Options) {
-  const credentials = new FileCredentialStore(join(options.stateDirectory, "auth.json"));
+  const credentials = options.fake
+    ? new InMemoryCredentialStore()
+    : new FileCredentialStore(join(options.stateDirectory, "auth.json"));
   const models = options.fake
     ? createScriptedDemoModels({
         credentials,

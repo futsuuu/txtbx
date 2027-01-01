@@ -242,7 +242,7 @@ it("rejects a state directory inside a project at registration and startup, even
 
   await writeFile(join(stateDirectory, "projects.json"), JSON.stringify([savedProject(root)]));
   await expect(start()).rejects.toThrow("must not be inside project root");
-  expect(await readdir(stateDirectory)).toEqual(["projects.json"]);
+  expect((await readdir(stateDirectory)).sort()).toEqual(["installation-id", "projects.json"]);
 });
 
 it("locks the canonical state directory until the daemon shuts down", async ({
@@ -276,7 +276,7 @@ it("releases the state lock if the daemon fails to bind", async ({ onTestFinishe
   await expect(
     openCliDaemon(["--port", new URL(first.url).port, "--state-dir", secondState]),
   ).rejects.toMatchObject({ code: "EADDRINUSE" });
-  expect(await readdir(secondState)).toEqual([]);
+  expect(await readdir(secondState)).toEqual(["installation-id"]);
 });
 
 it("rejects duplicate project IDs and relative roots in the registry at startup", async ({

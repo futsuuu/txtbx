@@ -71,14 +71,14 @@ type EventData = {
 export async function startDaemon({
   stateDirectory,
   openRuntime,
-  auth,
+  openAuth,
   host = DEFAULT_DAEMON_HOST,
   port = DEFAULT_DAEMON_PORT,
   shutdownGraceMs = SHUTDOWN_GRACE_MS,
 }: {
   stateDirectory: string;
   openRuntime: (project: ProjectRecord, databasePath: string) => Promise<TxtbxRuntime>;
-  auth?: AuthService;
+  openAuth?: () => AuthService | Promise<AuthService>;
   host?: string;
   port?: number;
   shutdownGraceMs?: number;
@@ -87,6 +87,7 @@ export async function startDaemon({
   const runtimes = new Map<string, Promise<TxtbxRuntime>>();
   const streams = new Set<ServerResponse>();
   let closing: Promise<void> | undefined;
+  let auth: AuthService | undefined;
   const server = createServer((request, response) => {
     // A request can still arrive on a socket that was active at shutdown.
     if (closing !== undefined) {
@@ -96,6 +97,7 @@ export async function startDaemon({
     void handleRequest(request, response);
   });
   try {
+    auth = await openAuth?.();
     server.listen(port, host);
     await once(server, "listening");
     const address = server.address();

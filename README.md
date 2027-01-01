@@ -119,8 +119,9 @@ Provider login is via the daemon API. All projects share its credentials.
 `txtbx-dev` in the same base directory. Override with `TXTBX_STATE_DIR` or, when
 invoking `txtbx` directly, `--state-dir`. For local commands `--state-dir` only
 changes the credential location. To sign in for local use, run a daemon with
-that same state directory. Providers can also use ambient auth, such as
-environment variables.
+that same state directory. Real daemons also keep a stable OAuth device UUID
+in `installation-id` there. Providers can use ambient auth, such as environment
+variables. `--fake` uses in-memory credentials and never touches `auth.json`.
 
 | Method and route                | Request and result                                                                                                                                                                            |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

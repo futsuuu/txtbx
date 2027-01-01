@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider } from "@earendil-works/pi-ai";
@@ -15,6 +15,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { AuthService } from "../src/auth-service.ts";
 import { FileCredentialStore } from "../src/auth.ts";
 import { startDaemon } from "../src/daemon.ts";
+import { loadInstallationId } from "../src/installation-id.ts";
+import { openCliDaemon } from "../src/main.ts";
 
 const MANUAL_CODE = "private-manual-code";
 const API_KEY = "private-api-key";
@@ -73,11 +75,17 @@ async function openDaemon(onFinish: (cleanup: () => Promise<void>) => void, opti
   const path = join(stateDirectory, "auth.json");
   const credentials = new FileCredentialStore(path);
   const models = createModels({ credentials });
-  const auth = new AuthService(models, credentials, options);
   const daemon = await startDaemon({
     stateDirectory,
     port: 0,
-    auth,
+    async openAuth() {
+      return new AuthService(
+        models,
+        credentials,
+        await loadInstallationId(stateDirectory),
+        options,
+      );
+    },
     async openRuntime() {
       throw new Error("auth must not need a project runtime");
     },
@@ -148,6 +156,49 @@ async function promptKey(interaction: AuthInteraction) {
 }
 
 describe("daemon provider auth", () => {
+  it("keeps a stable private installation UUID across restarts and repairs malformed IDs", async ({
+    onTestFinished,
+  }) => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "txtbx-daemon-auth-"));
+    onTestFinished(() => rm(stateDirectory, { recursive: true, force: true }));
+    const path = join(stateDirectory, "installation-id");
+    const restart = async () => {
+      const daemon = await openCliDaemon(["--port", "0", "--state-dir", stateDirectory]);
+      try {
+        expect((await stat(path)).mode & 0o777).toBe(0o600);
+        const id = (await readFile(path, "utf8")).trim();
+        expect(id).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+        return id;
+      } finally {
+        await daemon.close();
+      }
+    };
+    const id = await restart();
+    expect(await restart()).toBe(id);
+    await writeFile(path, "not an id\n");
+    const repaired = await restart();
+    expect(repaired).not.toBe(id);
+    expect(await restart()).toBe(repaired);
+  });
+
+  it("does not read or delete file-backed credentials in a fake daemon", async ({
+    onTestFinished,
+  }) => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "txtbx-daemon-auth-"));
+    onTestFinished(() => rm(stateDirectory, { recursive: true, force: true }));
+    const path = join(stateDirectory, "auth.json");
+    const contents = JSON.stringify({ saved: { type: "api_key", key: API_KEY } });
+    await writeFile(path, contents, { mode: 0o600 });
+    const daemon = await openCliDaemon(["--fake", "--port", "0", "--state-dir", stateDirectory]);
+    onTestFinished(daemon.close);
+    await expectStatus(post(`${daemon.url}/auth/logout`, { providerId: "saved" }), 404);
+    expect(await readFile(path, "utf8")).toBe(contents);
+    await writeFile(path, "not json\n");
+    expect((await readAuth(daemon.url)).providers).toEqual([
+      expect.objectContaining({ providerId: "faux" }),
+    ]);
+  });
+
   it("lists stored and ambient configuration and swallows provider check failures", async ({
     onTestFinished,
   }) => {
@@ -208,7 +259,7 @@ describe("daemon provider auth", () => {
       userCode: "display-code",
       verificationUri: "https://example.test/verify",
     } as const;
-    const browserOptions = vi.fn();
+    const browserOptions = vi.fn<(...args: [Parameters<OAuthAuth["login"]>[1]]) => void>();
     models.setProvider(
       provider(
         "demo",
@@ -231,7 +282,13 @@ describe("daemon provider auth", () => {
     const sessionUrl = `${url}/auth/login/${started.id}`;
     expect(started).toMatchObject({ status: "pending", providerId: "demo", type: "oauth" });
     expect(started.events).toEqual([authUrl, device]);
-    expect(browserOptions).toHaveBeenCalledWith({ agentName: "txtbx" });
+    expect(browserOptions).toHaveBeenCalledWith({
+      agentName: "txtbx",
+      getDeviceId: expect.any(Function),
+    });
+    expect(browserOptions.mock.calls[0][0]?.getDeviceId?.()).toBe(
+      (await readFile(join(stateDirectory, "installation-id"), "utf8")).trim(),
+    );
     expect((await readAuth(url)).providers[0]).toMatchObject({
       configured: false,
       loginSessionId: started.id,

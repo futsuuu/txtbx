@@ -47,6 +47,7 @@ export class AuthService {
   readonly #pending = new Map<string, string>();
   readonly #models: Models;
   readonly #credentials: CredentialStore;
+  readonly #installationId: string;
   readonly #timeoutMs: number;
   readonly #retentionMs: number;
   #closed = false;
@@ -54,10 +55,12 @@ export class AuthService {
   constructor(
     models: Models,
     credentials: CredentialStore,
+    installationId: string,
     { timeoutMs = LOGIN_TIMEOUT_MS, retentionMs = FINISHED_RETENTION_MS } = {},
   ) {
     this.#models = models;
     this.#credentials = credentials;
+    this.#installationId = installationId;
     this.#timeoutMs = timeoutMs;
     this.#retentionMs = retentionMs;
   }
@@ -218,7 +221,7 @@ export class AuthService {
             }
           },
         },
-        { agentName: "txtbx" },
+        { agentName: "txtbx", getDeviceId: () => this.#installationId },
       );
       this.#finish(session, "completed");
     } catch {
