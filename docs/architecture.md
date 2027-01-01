@@ -178,7 +178,7 @@ resolves, another invoke can create a new approval.
   effects from worker tools are not exactly-once.
 - No sandbox: `bash` runs as the host user and is not path-confined, so a
   `bash`-granted worker can reach the whole host filesystem.
-- The CLI reads Pi CLI's `auth.json` through a file-backed credential store;
-  a real host should use an OS keychain or secret manager.
+- txtbx stores provider credentials in its own file-backed store;
+  a production host should use an OS keychain or secret manager.
 - Pi Durable and Vite+ are pinned; upgrades need a recovery rehearsal
   against an existing database.

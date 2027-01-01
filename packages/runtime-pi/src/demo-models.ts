@@ -1,5 +1,5 @@
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import type { FauxResponseFactory, Models } from "@earendil-works/pi-ai";
+import type { CredentialStore, FauxResponseFactory, Models } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { ModelRef } from "@txtbx/protocol";
 import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
@@ -10,7 +10,8 @@ export const DEMO_MODEL: ModelRef = { provider: "faux", modelId: "txtbx-demo" };
 
 export function createScriptedDemoModels({
   tokensPerSecond,
-}: { tokensPerSecond?: number } = {}): Models {
+  credentials,
+}: { tokensPerSecond?: number; credentials?: CredentialStore } = {}): Models {
   const faux = fauxProvider({
     provider: DEMO_MODEL.provider,
     ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
@@ -95,7 +96,7 @@ export function createScriptedDemoModels({
   };
   faux.setResponses([respond]);
 
-  const models = createModels();
+  const models = createModels(credentials === undefined ? {} : { credentials });
   models.setProvider(faux.provider);
   return models;
 }

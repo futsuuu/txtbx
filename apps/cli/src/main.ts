@@ -2,6 +2,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
+import type { Models } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { DEFAULT_CAPABILITY_POLICY, isJsonValue } from "@txtbx/core";
 import type {
@@ -22,7 +23,8 @@ import {
   capabilityResultToOpenUiToolResult,
   openUiRequestToInvocation,
 } from "@txtbx/surface-openui";
-import { defaultPiAuthPath, FileCredentialStore, nodeAuthContext } from "./auth.ts";
+import { FileCredentialStore, nodeAuthContext } from "./auth.ts";
+import { AuthService } from "./auth-service.ts";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, startDaemon } from "./daemon.ts";
 import { createDaemonClient } from "./daemon-client.ts";
 import type { TxtbxClient } from "./daemon-client.ts";
@@ -53,7 +55,6 @@ type Options = {
   workerModel: ModelRef;
   orchestratorThinkingLevel?: ThinkingLevel;
   workerThinkingLevel?: ThinkingLevel;
-  authPath: string;
   fake: boolean;
   readOnly: boolean;
   json: boolean;
@@ -133,7 +134,8 @@ async function main(argv: Array<string>): Promise<number> {
     throw new UsageError("--project requires --daemon-url or TXTBX_DAEMON_URL");
   }
 
-  const runtime = await openRuntime(options, options.cwd, options.databasePath);
+  const { models } = createCliModels(options);
+  const runtime = await openRuntime(options, models, options.cwd, options.databasePath);
   try {
     return await runClientCommand(options, localClient(runtime), `db=${options.databasePath}`);
   } finally {
@@ -146,11 +148,14 @@ export function openCliDaemon(argv: Array<string>) {
 }
 
 async function openConfiguredDaemon(options: Options) {
+  const { models, credentials } = createCliModels(options);
   const daemon = await startDaemon({
     host: options.host,
     port: options.port,
     stateDirectory: options.stateDirectory,
-    openRuntime: (project, databasePath) => openRuntime(options, project.root, databasePath),
+    auth: new AuthService(models, credentials),
+    openRuntime: (project, databasePath) =>
+      openRuntime(options, models, project.root, databasePath),
   });
   if (!daemon.loopback) {
     process.stderr.write(
@@ -296,19 +301,25 @@ function localClient(runtime: TxtbxRuntime): TxtbxClient {
   };
 }
 
+function createCliModels(options: Options) {
+  const credentials = new FileCredentialStore(join(options.stateDirectory, "auth.json"));
+  const models = options.fake
+    ? createScriptedDemoModels({
+        credentials,
+        ...(options.command === "daemon" ? { tokensPerSecond: 140 } : {}),
+      })
+    : builtinModels({ credentials, authContext: nodeAuthContext });
+  return { models, credentials };
+}
+
 async function openRuntime(
   options: Options,
+  models: Models,
   cwd: string,
   databasePath: string,
 ): Promise<TxtbxRuntime> {
   await mkdir(dirname(databasePath), { recursive: true });
   const storage = await openNodeSqliteStorage(databasePath);
-  const models = options.fake
-    ? createScriptedDemoModels(options.command === "daemon" ? { tokensPerSecond: 140 } : {})
-    : builtinModels({
-        credentials: new FileCredentialStore(options.authPath),
-        authContext: nodeAuthContext,
-      });
   const policy: CapabilityPolicy = options.readOnly
     ? {
         ...DEFAULT_CAPABILITY_POLICY,
@@ -379,7 +390,6 @@ function parseOptions(argv: Array<string>): Options {
     workerModel: parseModel(
       process.env.TXTBX_WORKER_MODEL ?? process.env.TXTBX_MODEL ?? "openai/gpt-6.2-sol",
     ),
-    authPath: defaultPiAuthPath(),
     fake: false,
     readOnly: false,
     json: false,
@@ -407,9 +417,6 @@ function parseOptions(argv: Array<string>): Options {
         options.projectId = next();
         break;
       case "--state-dir":
-        if (command !== "daemon") {
-          throw new UsageError("--state-dir is a daemon option");
-        }
         options.stateDirectory = resolve(next());
         break;
       case "--host":
@@ -452,9 +459,6 @@ function parseOptions(argv: Array<string>): Options {
         break;
       case "--worker-thinking":
         options.workerThinkingLevel = parseThinkingLevel(next());
-        break;
-      case "--auth-file":
-        options.authPath = resolve(next());
         break;
       case "--request-id":
         options.requestId = next();
@@ -573,7 +577,8 @@ Usage:
 Options:
   --daemon-url <url>       Use a daemon (or TXTBX_DAEMON_URL)
   --project <id>           Required for daemon run/abort/inspect/tasks/requests/invoke
-  --state-dir <dir>        Daemon state (or TXTBX_STATE_DIR; default: $XDG_STATE_HOME/txtbx or ~/.local/state/txtbx)
+  --state-dir <dir>        Daemon state or local auth.json directory
+                           (or TXTBX_STATE_DIR; default: $XDG_STATE_HOME/txtbx or ~/.local/state/txtbx)
   --host <addr>            Daemon bind address (default: ${DEFAULT_DAEMON_HOST})
   --port <n>               Daemon port (default: ${DEFAULT_DAEMON_PORT})
   --cwd <dir>              Local workspace root (default: current directory)
@@ -582,7 +587,6 @@ Options:
   --worker-model <id>      Worker model (default: orchestrator model)
   --thinking <level>       Orchestrator thinking level
   --worker-thinking <lvl>  Worker thinking level
-  --auth-file <path>       Pi auth.json path (default: ~/.pi/agent/auth.json)
   --read-only              Restrict worker coding tools to read inside the project root
   --fake                   Deterministic scripted demo model; no credentials/network
   --json                   Print JSON

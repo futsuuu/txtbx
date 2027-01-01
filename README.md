@@ -17,7 +17,7 @@ mkdir -p /tmp/txtbx-demo
 vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Inspect this workspace"
 vp run txtbx -- inspect --fake --cwd /tmp/txtbx-demo
 
-# start the web UI and daemon together using Pi credentials
+# start the web UI and daemon together (provider setup: see Daemon API below)
 # quit Vite with q + Enter or Ctrl-C to stop both
 vp run dev
 # in a browser, open the loopback URL printed by Vite
@@ -35,32 +35,27 @@ vp run txtbx -- requests --project "$project_id"
 curl -N "$TXTBX_DAEMON_URL/projects/$project_id/events"
 unset TXTBX_DAEMON_URL
 
-# real model (Pi CLI credentials from ~/.pi/agent/auth.json,
-# openai/gpt-6.2-sol for both roles by default)
+# local real-model run (uses the local state directory; see Provider credentials)
 vp run txtbx -- run --cwd "$PWD" --read-only "Inspect this repository"
 vp run txtbx -- inspect --cwd "$PWD"
 ```
 
 Vite starts and stops a daemon on port 7337 and proxies `/api` to it.
-Dev state defaults to `$XDG_STATE_HOME/txtbx-dev` (or `~/.local/state/txtbx-dev`).
 Register and select a project to use its timeline and composer. Submit an
 issue or feature for triage with **Add request**; the task list is read-only.
 Use **Refresh projects** to pick up registrations made elsewhere. CLI
 `project add` sends absolute roots unchanged and prefixes relative roots
 with the client's current directory; the daemon resolves symlinks and `..`.
 
-For a standalone daemon, run `vp run txtbx -- daemon`. Its state defaults to
-`$XDG_STATE_HOME/txtbx` (or `~/.local/state/txtbx`). Set `TXTBX_STATE_DIR` to
-override either default, or use `--state-dir` for the standalone daemon.
-The state directory must not be inside or equal to any registered root.
+For a standalone daemon, run `vp run txtbx -- daemon`. The daemon's state
+directory must not be inside or equal to any registered root.
 Only one daemon can own a state directory. If an unclean exit leaves
 `daemon.lock`, remove it only after confirming no daemon is using that
 state directory.
 
-The daemon's model, thinking, read-only, fake, and auth settings apply to
-all its projects. Both model roles default to `openai/gpt-6.2-sol` and use
-`~/.pi/agent/auth.json` by default (override with `--auth-file` or
-`TXTBX_PI_AUTH_FILE`). `--model` and `--worker-model` take `provider/modelId`.
+The daemon's model, thinking, read-only, and fake settings apply to all its
+projects. Both model roles default to `openai/gpt-6.2-sol`. `--model` and
+`--worker-model` take `provider/modelId`.
 `--read-only` restricts worker coding tools to `read` within the project root;
 it is not a sandbox.
 
@@ -114,6 +109,47 @@ returns the current record without creating another. Reusing the key with
 different content returns `409`.
 
 See [architecture](docs/architecture.md) for admission and streaming behavior.
+
+### Provider credentials
+
+Provider login is via the daemon API. All projects share its credentials.
+`auth.json` lives in the txtbx state directory: by default `$XDG_STATE_HOME/txtbx`
+(or `~/.local/state/txtbx`) for standalone daemons and local runs; Vite dev uses
+`txtbx-dev` in the same base directory. Override with `TXTBX_STATE_DIR` or, when
+invoking `txtbx` directly, `--state-dir`. For local commands `--state-dir` only
+changes the credential location. To sign in for local use, run a daemon with
+that same state directory. Providers can also use ambient auth, such as
+environment variables.
+
+| Method and route                | Request and result                                                                                                                                                                            |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /auth`                     | `{ providers: [...] }`: entries contain `providerId`, `name`, `methods` (each `{ type, name, login }`), `configured`, and optional `stored: { type }`, `source`, and `loginSessionId`.        |
+| `POST /auth/login`              | `{ providerId, type }` (`api_key` or `oauth`) starts a session (`201`). Unknown providers return `404`, unsupported methods `400`, and another pending login for that provider `409`.         |
+| `GET /auth/login/<id>`          | Poll the session view.                                                                                                                                                                        |
+| `POST /auth/login/<id>/respond` | Send `{ promptId, value }` and receive the updated view. A finished session or missing/mismatched prompt returns `409`; a missing/non-string value or invalid select option ID returns `400`. |
+| `POST /auth/login/<id>/cancel`  | Cancel a pending session or return a finished session unchanged.                                                                                                                              |
+| `POST /auth/logout`             | `{ providerId }` removes the saved credential and returns `{ providerId, stored: false }`. Pending login returns `409`; an unknown provider with no saved credential returns `404`.           |
+
+For each method, `login` says whether it supports interactive setup. A provider
+can be `configured` without a `stored` credential, for example via an environment
+variable named in `source`. `loginSessionId` is present only while a login is pending.
+
+After starting a login, poll for prompts and provider display events (`info`,
+`auth_url`, `device_code`, `progress`; only the last 20 are kept). A session
+includes `id`, `providerId`, `type`, `status`, `createdAt`, `expiresAt`, `events`,
+and an optional `prompt` or generic `error`. Prompts have an `id`, `type`, and
+`message`, and may include a `placeholder` or select `options` and `default`.
+All routes that take a session ID return `404` for an unknown or purged session.
+Use the prompt ID when responding; poll again for the next prompt or a terminal
+status. Submitted values and stored credentials are not returned. Browser
+redirects are not caught by the daemon itself: flows can use their own loopback
+listener or offer a `manual_code` prompt to paste a code or redirect URL.
+
+A `pending` session can run for up to ten minutes. A `completed`, `failed`,
+`cancelled`, or `expired` session is retained for five minutes after finishing;
+`expiresAt` (ISO 8601) is the pending deadline or the finished session's purge
+time. Cancellation or expiry does not roll back a credential write already in
+progress. Auth POSTs use the daemon's existing write-origin check.
 
 ## Packages
 

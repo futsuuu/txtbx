@@ -12,7 +12,7 @@ import type {
 type CredentialFile = Record<string, Credential>;
 
 /**
- * CredentialStore over Pi CLI's auth.json shape.
+ * CredentialStore over txtbx's auth.json.
  *
  * OAuth refresh happens inside modify(), so the whole read-modify-write is
  * serialized with an inter-process lock file. This is intentionally small;
@@ -140,13 +140,6 @@ export class FileCredentialStore implements CredentialStore {
       }
     }
   }
-}
-
-export function defaultPiAuthPath(): string {
-  return (
-    process.env.TXTBX_PI_AUTH_FILE ??
-    join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "auth.json")
-  );
 }
 
 export const nodeAuthContext: AuthContext = {
