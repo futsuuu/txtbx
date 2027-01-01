@@ -27,27 +27,30 @@ directory. Registration assigns a UUID and canonicalizes the absolute root
 path, so a symlink to a registered root is not a new project. Each project's
 SQLite holds its own orchestrator, worker conversations, ledger, surface
 artifacts, and timeline logs. The runtime uses the project root as its cwd.
-The daemon opens and caches runtimes on first use. On shutdown it closes the
-SSE streams, bounds the HTTP drain, then closes each opened runtime using Pi's
-normal durable shutdown. Local CLI commands open just their own SQLite file.
+The daemon reopens existing project databases at startup to resume workers
+and pending completion notices. New runtimes open on first use. On shutdown
+it closes the SSE streams, bounds the HTTP drain, then closes each opened
+runtime using Pi's normal durable shutdown. Local CLI commands open just
+their own SQLite file.
 
 Runtime paths below are relative to `/projects/<projectId>`.
 
-- `POST /run` submits a prompt and may resume unfinished durable work. An
-  optional `requestId` deduplicates admission for the same exact prompt and
-  returns `409` if reused with different text, even after settlement or
-  restart. The web composer reuses it when retrying a failed response.
+- `POST /run` submits a prompt and returns its answer without waiting for
+  background workers. An optional `requestId` deduplicates admission for the
+  same exact prompt and returns `409` if reused with different text, even
+  after settlement or restart. The web composer reuses it for retries.
   Legacy exception: if a queued input was withdrawn before reaching the
   transcript, Pi retains its request ID and abort outcome but not its text.
   Any retry of that ID returns `409` with code `legacy_prompt_unavailable`,
   without binding the supplied text or admitting a new run. If the original
   text is still in the inbox or transcript, normal retry rules apply.
-- `POST /abort` takes no body. It uses Pi Durable's conversation abort to
-  stop the orchestrator and its owned workers, and withdraw queued prompts.
+- `POST /abort` takes no body. It stops the orchestrator and running works,
+  even between orchestrator turns, and withdraws queued prompts and notices.
   It returns `200` with `{"status":"aborted"}` after cancellation settles,
-  or `{"status":"idle"}` if nothing was stopped. Cancelled `/run` requests
-  return `unanswered` with reason `aborted`; they are not resumed by a new
-  prompt or after restart.
+  or `{"status":"idle"}` if nothing was stopped. Stopped works are marked
+  `failed` with `error: "aborted"`; the timeline records `run.aborted` when
+  an active turn or work is stopped. Cancelled `/run` requests return
+  `unanswered` with reason `aborted`. Aborted runs and work do not resume.
 - Timeline delivery uses SSE; commands stay on HTTP. Browser writes must
   come from the exact HTTP origin for the request's loopback `Host`
   (`127.0.0.1`, `localhost`, or `[::1]`), preserved through Vite. If sent,
@@ -57,12 +60,10 @@ Runtime paths below are relative to `/projects/<projectId>`.
   `Content-Type: application/json`.
 - Request creation commits the record, timeline item, creation key (if any),
   and an ID-only orchestrator notice together. The notice starts an idle
-  orchestrator or queues as a follow-up, without waiting for the model. A
-  worker admits the notice in its tool transaction without waiting for the
-  delegate's turn to end. The request row stands in for the notice in the UI.
-  A failed run leaves pending notices queued until new input arrives; an
-  abort can withdraw a notice without deleting the request. Retrying request
-  creation with the same key does not requeue a withdrawn notice.
+  orchestrator or queues as a follow-up, without waiting for the model. The
+  request row stands in for the notice in the UI. An abort can withdraw a
+  notice without deleting the request. Retrying creation with the same key
+  does not requeue a withdrawn notice.
 
 ## Timeline delivery
 
@@ -88,9 +89,6 @@ Invocation entries record outcomes without query payloads.
 Renderer reads can still run on historical surfaces. A `/invoke` caller can
 mark a read `passive: true` to omit its invocation row; this only applies to
 query bindings. An explicit query is logged even with `effect: "query"`.
-An aborted turn emits a durable `run.aborted` item. Records for work still
-running are upserted as `failed` with `error: "aborted"`. Live orchestrator
-and worker partials are removed via `text.clear`.
 
 - `GET /events` starts with a `snapshot` carrying `{ ledger, timeline, cursor,
   reset, partial }`, then sends `timeline` events newer than the snapshot cursor.
@@ -114,10 +112,9 @@ and worker partials are removed via `text.clear`.
 - Root SSE also sends `run.state` with `{ active, queued }`: whether an
   orchestrator run is active and the number of queued inputs. This state has
   no SSE ID; it is sent on every connection and when it changes. It is
-  independent of display history and drives Abort visibility in both panels.
-  Worker drill-down uses work metadata from the ledger and live
-  upserts, not from the currently visible timeline window. Request and task
-  lists use the same snapshot and live upsert pattern.
+  independent of display history. Worker drill-down uses work metadata from
+  the ledger and live upserts, not from the currently visible timeline window.
+  Request and task lists use the same snapshot and live upsert pattern.
 - The snapshot's `timeline` and `GET /timeline?before=<cursor>` return
   `{ events, hasMore, nextBefore }`. Pages are oldest-first within each page,
   exclude `before`, and prefer to start at a prompt. A turn longer than the
@@ -139,16 +136,22 @@ and worker partials are removed via `text.clear`.
 
 Only the orchestrator changes request decisions (`list_requests` and
 `update_request`) and manages tasks (`create_task`, `update_task`, and
-`list_tasks`). It checks delegated work with `list_works` and assigns work with
-`delegate_worker` and can publish artifacts with `publish_surface`. Independent
-work may run in parallel; work that could change the same code should be
-serialized. A worker is a child conversation with the orchestrator extension
-removed. A fail-closed `beforeTool` guard checks each call against the durable
-work and current host policy, and confines `read`/`write`/`edit` paths to the
-project root (including through symlinks). Workers can file requests with
-`create_request` independently of their coding grants, but cannot list or update
-them. A report that is not valid JSON in the required shape becomes `blocked`,
-not success.
+`list_tasks`). It assigns work with `delegate_worker` and publishes artifacts
+with `publish_surface`. Delegation returns `{workId, status: "started"}` and
+records the work as `running`. Workers run independently and may run in
+parallel. A report and its completion notice commit together; the notice
+contains only the work ID and status. Read the report with `list_works`.
+Work and request notices share Pi's limit of one queued follow-up per turn.
+Backlogged notices are kept after a failed turn until new input arrives.
+The standalone CLI keeps the runtime open for work and its follow-up turns.
+
+A worker is a child conversation with the orchestrator extension removed.
+A fail-closed `beforeTool` guard checks each call against the durable work
+and current host policy, and confines `read`/`write`/`edit` paths to the project
+root (including through symlinks). Workers can file requests with
+`create_request` independently of their coding grants, but cannot list or
+update them. A report that is not valid JSON in the required shape becomes
+`blocked`, not success.
 
 Publishing a surface grants no authority. Surface calls go through the
 gateway: translation, policy decision, then an allowlisted executor or a
@@ -161,10 +164,6 @@ approval disables actions until the ledger reports a decision. Equivalent
 invocations of the same surface binding share a pending approval; after it
 resolves, another invoke can create a new approval.
 
-The delegate tool is replay-safe (work ID from the tool task ID, child
-found via Pi Durable ownership, deterministic submission request ID), but
-external side effects from worker tools are not exactly-once.
-
 ## Known limits
 
 - The daemon does not serve the web UI. The daemon API is unauthenticated
@@ -174,7 +173,8 @@ external side effects from worker tools are not exactly-once.
   Web run retries are kept in the current page, not persisted across reloads.
 - Approval resolves one invocation, not the rest of a paused OpenUI action
   plan. Surface worker delegation has no headless executor yet.
-- Workers are foreground only.
+- Replaying a delegation does not create another worker, but external side
+  effects from worker tools are not exactly-once.
 - No sandbox: `bash` runs as the host user and is not path-confined, so a
   `bash`-granted worker can reach the whole host filesystem.
 - The CLI reads Pi CLI's `auth.json` through a file-backed credential store;
