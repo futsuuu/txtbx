@@ -50,7 +50,13 @@ it("exposes only the four routing tools and cannot dispatch project execution to
     ({ messages }) => {
       const results = messages.filter((message) => message.role === "toolResult");
       expect(results.map(({ toolName }) => toolName).sort()).toEqual([...unavailable].sort());
-      expect(results.every(({ isError }) => isError)).toBe(true);
+      for (const { toolName, isError, content } of results) {
+        expect(isError).toBe(true);
+        const text = content
+          .flatMap((block) => (block.type === "text" ? [block.text] : []))
+          .join("\n");
+        expect(text).toContain(`Tool ${toolName} is not available`);
+      }
       return fauxAssistantMessage("Execution stays in the project");
     },
   ]);

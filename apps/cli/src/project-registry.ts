@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { open, readdir, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
+import { open, readdir, readFile, realpath, rename, rm, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import {
   CreateProjectRequestSchema,
@@ -38,9 +38,10 @@ export async function openProjectRegistry(directory: string) {
     list: () => projects,
     find: (id: string) => projects.find((project) => project.id === id),
     databasePath: (id: string) => join(projectsDirectory, `${id}.sqlite`),
-    create(input: unknown) {
+    create(input: unknown, signal?: AbortSignal) {
       // Serialize duplicate checks and writes.
       const result = pending.then(async () => {
+        signal?.throwIfAborted();
         const parsed = safeParseWire(CreateProjectRequestSchema, input);
         if (!parsed.success) {
           throw new ProjectRegistrationError("project creation requires a nonempty name and root");
@@ -50,6 +51,7 @@ export async function openProjectRegistry(directory: string) {
           throw new ProjectRegistrationError("project root must be an absolute directory path");
         }
         const root = await resolveDirectory(request.root);
+        signal?.throwIfAborted();
         if (root === undefined) {
           throw new ProjectRegistrationError(
             `project root must be an existing directory: ${request.root}`,
@@ -69,12 +71,18 @@ export async function openProjectRegistry(directory: string) {
         const temporaryPath = `${registryPath}.tmp`;
         const temporaryFile = await open(temporaryPath, "w");
         try {
-          await temporaryFile.writeFile(`${JSON.stringify(updated, null, 2)}\n`);
-          await temporaryFile.sync();
-        } finally {
-          await temporaryFile.close();
+          try {
+            await temporaryFile.writeFile(`${JSON.stringify(updated, null, 2)}\n`);
+            await temporaryFile.sync();
+          } finally {
+            await temporaryFile.close();
+          }
+          signal?.throwIfAborted();
+          await rename(temporaryPath, registryPath);
+        } catch (error) {
+          await rm(temporaryPath, { force: true });
+          throw error;
         }
-        await rename(temporaryPath, registryPath);
         // Keep memory in sync with the renamed registry even if directory sync fails.
         projects = updated;
         await syncDirectory(stateDirectory);

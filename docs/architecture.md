@@ -91,10 +91,13 @@ another notice.
 
 `GET /main/snapshot`, `POST /main/run`, `POST /main/abort`, and
 `GET /main/events` use the project conversation payloads, write protections,
-and SSE cursor rules. The ledger and surface index are empty where those
-fields occur in shared responses. Aborting main chat does not cancel project
-work or undo a request already filed. There are no project-only routes or
-separate timeline paging endpoint under `/main`.
+and SSE cursor rules. The URL identifies the conversation scope, not the
+payload: the main-chat ledger and surface index are empty, just as they can
+be for a project. `workerModel` in `/main/snapshot` is a compatibility field;
+main chat has no worker provider. Aborting main chat prevents a pending
+handoff or registration from committing, but does not undo one that has
+already committed or cancel project work. There are no project-only routes
+or separate timeline paging endpoint under `/main`.
 
 `txtbx main --daemon-url <url> <prompt>` submits a prompt without selecting
 a project. It also accepts `TXTBX_DAEMON_URL`, `--json`, and `--request-id`.

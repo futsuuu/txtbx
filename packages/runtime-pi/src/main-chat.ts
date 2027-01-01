@@ -18,12 +18,16 @@ export const CREATE_PROJECT_TOOL = "create_project";
 
 export interface MainChatProjects {
   listProjects(): ReadonlyArray<ProjectRecord>;
-  createProject(input: CreateProjectRequest): Promise<ProjectRecord>;
+  createProject(
+    input: CreateProjectRequest,
+    signal: AbortSignal | undefined,
+  ): Promise<ProjectRecord>;
   listRequests(projectId: string): Promise<Array<RequestRecord>>;
   /** Admit a request and its notice once per tool task in the target project. */
   createRequest(
     projectId: string,
     input: CreateRequestRequest & { readonly requestId: string },
+    signal: AbortSignal | undefined,
   ): Promise<RequestRecord>;
 }
 
@@ -46,9 +50,9 @@ export function createMainChatExtension(projects: MainChatProjects) {
     parameters: obj({ name: str(), root: str() }),
     structuredOutputSchema: unsafe<ProjectRecord>(),
     replay: "unsafe",
-    execute: async (input) => {
+    execute: async (input, _api, context) => {
       assertOrchestratorCapability("txtbx.project.create");
-      return structuredToolResult(await projects.createProject(input));
+      return structuredToolResult(await projects.createProject(input, context.abortSignal));
     },
   });
   const listRequests = defineTool({
@@ -68,10 +72,14 @@ export function createMainChatExtension(projects: MainChatProjects) {
     parameters: obj({ projectId: str(), title: str(), description: opt(str()) }),
     structuredOutputSchema: unsafe<RequestRecord>(),
     replay: "safe",
-    execute: async ({ projectId, ...input }, api) => {
+    execute: async ({ projectId, ...input }, api, context) => {
       assertOrchestratorCapability("txtbx.request.create");
       return structuredToolResult(
-        await projects.createRequest(projectId, { ...input, requestId: String(api.taskId) }),
+        await projects.createRequest(
+          projectId,
+          { ...input, requestId: String(api.taskId) },
+          context.abortSignal,
+        ),
       );
     },
   });

@@ -202,14 +202,16 @@ export async function startDaemon({
   function mainRuntimeFor(): Promise<TxtbxConversation> {
     return (mainRuntime ??= openMainChat(mainDatabase, {
       listProjects: registry.list,
-      createProject: (input) => registry.create(input),
+      createProject: (input, signal) => registry.create(input, signal),
       async listRequests(projectId) {
         return (await runtimeFor(requireProject(projectId))).listRequests();
       },
-      async createRequest(projectId, input) {
-        return (await runtimeFor(requireProject(projectId))).createRequest(input, {
-          source: "main-chat",
-        });
+      async createRequest(projectId, input, signal) {
+        signal?.throwIfAborted();
+        // Opening the runtime is shared with other callers; only the write is cancellable.
+        const runtime = await runtimeFor(requireProject(projectId));
+        signal?.throwIfAborted();
+        return runtime.createRequest(input, { source: "main-chat", signal });
       },
     }).catch((error: unknown) => {
       mainRuntime = undefined;

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
 import type { Models } from "@earendil-works/pi-ai";
 import {
@@ -156,7 +156,7 @@ type ProjectOperations = {
   listRequests(): Promise<Array<RequestRecord>>;
   createRequest(
     input: CreateRequestRequest,
-    options?: { readonly source: "main-chat" },
+    options?: { readonly source: "main-chat"; readonly signal?: AbortSignal | undefined },
   ): Promise<RequestRecord>;
   publishSurface(input: SurfaceArtifactInput, principal?: Principal): Promise<SurfaceArtifact>;
   invokeSurfaceCapability(invocation: CapabilityInvocation): Promise<CapabilityResult>;
@@ -704,13 +704,23 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
     },
 
     createRequest(input, requestOptions) {
+      const signal = requestOptions?.signal;
       return admit(async () => {
+        signal?.throwIfAborted();
         await configureForInput();
         const creationKey =
           input.requestId === undefined
             ? undefined
             : `${requestOptions?.source ?? "client"}:${input.requestId}`;
-        return root.commit((tx) => admitRequest(tx, root, input, now(), creationKey), context);
+        return root.commit(
+          async (tx) => {
+            const record = await admitRequest(tx, root, input, now(), creationKey);
+            // Discard the staged record and notice if cancelled before handing the transaction to Pi.
+            signal?.throwIfAborted();
+            return record;
+          },
+          signal === undefined ? context : withAbortSignal(signal, context),
+        );
       });
     },
 
