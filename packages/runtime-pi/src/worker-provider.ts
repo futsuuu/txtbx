@@ -7,6 +7,7 @@ import type {
   Extension,
   TaskRuntime,
   ToolExecutionApi,
+  Tx,
 } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import {
@@ -82,26 +83,7 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
           const ledger = await tx.doc(LedgerDoc, root.id);
           const previous = ledger.works[work.id];
           if (previous?.status === "running") {
-            const notice = { workId: work.id, status: report.status };
-            await root.admit(tx, {
-              type: "input",
-              whenBusy: "followUp",
-              content: `${WORK_FINISHED_NOTICE}${JSON.stringify(notice)}`,
-              entry: { kind: WORK_FINISHED_ENTRY, data: notice },
-            });
-            const record: WorkRecord = {
-              ...previous,
-              status: report.status,
-              report,
-              updatedAt: this.#now().toISOString(),
-            };
-            if (childId !== undefined) {
-              const document = await tx.doc(WorkDoc, childId);
-              document.status = report.status;
-              document.report = report;
-            }
-            ledger.works[work.id] = record;
-            await appendTimeline(tx, root.id, { type: "work", itemId: work.id, record });
+            await this.#finish(tx, previous, childId, report);
           }
           return { status: "terminal", outcome: { status: "completed", result: null } };
         }, context);
@@ -134,6 +116,67 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
       }, context);
     },
   });
+
+  async reconcile(workId: string, context: Context): Promise<void> {
+    const root = this.#options.rootConversation();
+    await root.commit(async (tx) => {
+      const { works } = await tx.doc(LedgerDoc, root.id);
+      const work = works[workId];
+      if (work?.status !== "running" || work.workerConversationId === undefined) {
+        return;
+      }
+      // The provider stores its child conversation's Pi ID in the wire record.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const childId = Number(work.workerConversationId) as ConversationId;
+      const child = await tx.conversation(childId);
+      const owner = child?.owner === undefined ? undefined : await tx.task(child.owner.taskId);
+      if (
+        owner !== undefined &&
+        (owner.kind !== WORKER_TASK_KIND || owner.state.status !== "terminal")
+      ) {
+        return;
+      }
+      const outcome = owner?.state.outcome;
+      const error =
+        outcome?.status === "faulted" || outcome?.status === "failed"
+          ? outcome.error.message
+          : "Worker execution owner ended or disappeared without recording a result.";
+      await this.#finish(tx, work, child?.id, failedReport(error), error);
+    }, context);
+  }
+
+  async #finish(
+    tx: Tx,
+    previous: WorkRecord,
+    childId: ConversationId | undefined,
+    report: WorkerReport,
+    error?: string,
+  ): Promise<void> {
+    const root = this.#options.rootConversation();
+    const workId = previous.work.id;
+    const { works } = await tx.doc(LedgerDoc, root.id);
+    const notice = { workId, status: report.status };
+    await root.admit(tx, {
+      type: "input",
+      whenBusy: "followUp",
+      content: `${WORK_FINISHED_NOTICE}${JSON.stringify(notice)}`,
+      entry: { kind: WORK_FINISHED_ENTRY, data: notice },
+    });
+    const record: WorkRecord = {
+      ...previous,
+      status: report.status,
+      report,
+      ...(error === undefined ? {} : { error }),
+      updatedAt: this.#now().toISOString(),
+    };
+    if (childId !== undefined) {
+      const document = await tx.doc(WorkDoc, childId);
+      document.status = report.status;
+      document.report = report;
+    }
+    works[workId] = record;
+    await appendTimeline(tx, root.id, { type: "work", itemId: workId, record });
+  }
 
   async start(work: WorkerWork, api: ToolExecutionApi, context: Context): Promise<void> {
     const root = this.#options.rootConversation();

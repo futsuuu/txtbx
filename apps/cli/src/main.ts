@@ -272,12 +272,7 @@ async function runClientCommand(
 
 function localClient(runtime: TxtbxRuntime): TxtbxClient {
   return {
-    async run(prompt, options) {
-      const result = await runtime.run(prompt, options);
-      await runtime.waitForIdle();
-      const { ledger, surfaces } = await runtime.inspect();
-      return { ...result, ledger, surfaces };
-    },
+    run: (prompt, options) => runtime.run(prompt, { ...options, waitForIdle: true }),
     abort: () => runtime.abort(),
     inspect: () => runtime.inspect(),
     listTasks: () => runtime.listTasks(),

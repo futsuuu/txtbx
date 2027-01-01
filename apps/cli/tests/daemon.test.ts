@@ -1815,13 +1815,21 @@ describe("txtbx daemon", () => {
         env: { ...process.env, TXTBX_DAEMON_URL: undefined },
       });
 
-    const run = await cli("run", "Inspect this workspace");
+    const runArgs = ["run", "--request-id", "local-demo", "Inspect this workspace"];
+    const run = await cli(...runArgs);
+    expect(run.stdout.split("\n")[0]).toBe(
+      "Demo complete: the orchestrator read the isolated worker’s report using list_works and published an OpenUI surface artifact without giving the surface ambient authority.",
+    );
     expect(run.stdout).toContain("works=1 surfaces=1");
     const inspection = await cli("inspect", "--json");
     const parsed = parseWire(TxtbxInspectionSchema, JSON.parse(inspection.stdout));
     const [surface] = Object.values(parsed.surfaces);
     expect(surface?.format).toBe("openui");
     expect(run.stdout).toContain(surface.id);
+    // A replay without a new follow-up still prints the original submission's answer.
+    expect((await cli(...runArgs)).stdout.split("\n")[0]).toBe(
+      "Worker started. I’ll read its report when it finishes.",
+    );
     const result = await cli("invoke", "--surface", surface.id, "--tool", "list_works", "--json");
     expect(JSON.parse(result.stdout)).toMatchObject({ status: "completed" });
   });

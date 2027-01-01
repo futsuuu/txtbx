@@ -141,8 +141,9 @@ with `publish_surface`. Delegation returns `{workId, status: "started"}` and
 records the work as `running`. Workers run independently and may run in
 parallel. A report and its completion notice commit together; the notice
 contains only the work ID and status. Read the report with `list_works`.
-Work and request notices share Pi's limit of one queued follow-up per turn.
-Backlogged notices are kept after a failed turn until new input arrives.
+Multiple work and request notices can queue during a run. Pi delivers queued
+follow-ups one at a time at run boundaries. The backlog survives restart and
+continues draining; after a failed run it waits for new input.
 The standalone CLI keeps the runtime open for work and its follow-up turns.
 
 A worker is a child conversation with the orchestrator extension removed.

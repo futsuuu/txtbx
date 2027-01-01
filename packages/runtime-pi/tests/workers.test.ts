@@ -111,42 +111,45 @@ it("acknowledges parallel delegates while both workers run, then delivers ID-onl
     ).toBe(true);
   }
 
-  // Finish one worker while the root is busy: both the report and queued notice
-  // must be visible before the root finishes or reads either report.
-  finish[0].resolve();
   const first = running.find(({ work }) => work.objective === "First objective");
-  assert(first !== undefined);
-  const firstNotice = noticeText(first.work.id);
+  const second = running.find(({ work }) => work.objective === "Second objective");
+  assert(first !== undefined && second !== undefined);
+  const notices = [noticeText(first.work.id), noticeText(second.work.id)];
+  const backlog = async () =>
+    (await runtime.harness.snapshot(InboxDoc, runtime.root.id, context))?.items;
+  // Both reports and notices must commit while the root is still blocked.
+  finish[0].resolve();
+  await expect.poll(backlog).toHaveLength(1);
+  finish[1].resolve();
   await expect
-    .poll(async () => (await runtime.harness.snapshot(InboxDoc, runtime.root.id, context))?.items)
-    .toMatchObject([{ mode: "followUp", content: firstNotice }]);
-  expect((await runtime.inspect()).ledger.works[first.work.id]).toMatchObject({
+    .poll(backlog)
+    .toMatchObject(notices.map((content) => ({ mode: "followUp", content })));
+  const reports = running.map(({ work }) => ({
+    work: { id: work.id },
     status: "completed",
     report,
-  });
+  }));
+  expect(Object.values((await runtime.inspect()).ledger.works)).toMatchObject(reports);
+  expect(await runtime.runState()).toEqual({ active: true, queued: 2 });
+
   answerRoot.resolve();
   expect(await run).toMatchObject({
     status: "done",
     answer: "I can continue while both workers run.",
   });
-  // This idle wait excludes the second worker, whose model is still gated.
-  await runtime.root.waitForIdle(context);
-  expect(Object.values((await runtime.inspect()).ledger.works).map(({ status }) => status)).toEqual(
-    expect.arrayContaining(["completed", "running"]),
-  );
-
-  finish[1].resolve();
   await runtime.waitForIdle();
   const { messages } = await runtime.root.context(context);
-  const second = running.find(({ work }) => work.objective === "Second objective");
-  assert(second !== undefined);
-  expect(messages.flatMap((message) => (notice(message) ? [message.content] : []))).toEqual([
-    firstNotice,
-    noticeText(second.work.id),
-  ]);
-  expect(resultValue(messages, LIST_WORKS_TOOL)).toMatchObject(
-    running.map(({ work }) => ({ work: { id: work.id }, status: "completed", report })),
+  expect(messages.flatMap((message) => (notice(message) ? [message.content] : []))).toEqual(
+    notices,
   );
+  const reads = messages.filter(
+    (message) => message.role === "toolResult" && message.toolName === LIST_WORKS_TOOL,
+  );
+  expect(reads).toHaveLength(2);
+  for (const read of reads) {
+    expect(resultValue([read], LIST_WORKS_TOOL)).toMatchObject(reports);
+  }
+  expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
   expect(
     (await runtime.timeline.page())?.events.flatMap(({ item }) =>
       item.type === "work" && item.record.status === "completed"
@@ -303,6 +306,121 @@ it("resumes a running background worker on reopen and delivers its report withou
   ).toHaveLength(1);
 });
 
+it.for(["restart cutoff", "already terminal"] as const)(
+  "reconciles a worker owner on reopen: %s",
+  async (scenario, { onTestFinished }) => {
+    const path = await testDatabase(onTestFinished);
+    const options = {
+      cwd: process.cwd(),
+      orchestratorModel: DEMO_MODEL,
+      resume: "on_run" as const,
+    };
+    const original = await openTxtbxRuntime({
+      ...options,
+      storage: await openNodeSqliteStorage(path),
+      models: scriptedModels(({ messages }) => {
+        const last = messages.at(-1);
+        if (workerPrompt(last)) {
+          return fauxAssistantMessage("still running ".repeat(4000));
+        }
+        if (last?.role === "toolResult") {
+          return fauxAssistantMessage("Worker started");
+        }
+        return call(DELEGATE_WORKER_TOOL, { objective: "Interrupted work" });
+      }, 300),
+    });
+    let workId: string;
+    let ownerId;
+    try {
+      const result = await original.run("Start work");
+      [workId] = Object.keys(result.ledger.works);
+      expect(result.ledger.works[workId]?.status).toBe("running");
+      const timeline = await original.workerTimeline(workId);
+      await expect.poll(() => timeline?.currentPartial()).not.toBeNull();
+      const [owner] = await workerTasks(original);
+      ownerId = owner.id;
+    } finally {
+      await original.close();
+    }
+
+    // Seed Pi's task receipt at the fifth unclean restart, or after the fault
+    // committed but before txtbx could project it. Clean close doesn't count.
+    const storage = await openNodeSqliteStorage(path);
+    const task = await storage.task(ownerId, context);
+    assert(task?.state.status === "pending");
+    const { memos: _memos, ...owner } = task;
+    const alreadyFaulted = "Worker owner was interrupted.";
+    expect(
+      await storage.commit(
+        [
+          [
+            {
+              type: "task",
+              value:
+                scenario === "restart cutoff"
+                  ? {
+                      ...task,
+                      restarts: 4,
+                      state: { status: "running", checkpoint: task.state.checkpoint },
+                    }
+                  : {
+                      ...owner,
+                      state: {
+                        status: "terminal",
+                        outcome: { status: "faulted", error: { message: alreadyFaulted } },
+                      },
+                    },
+            },
+          ],
+        ],
+        () => {},
+        context,
+      ),
+    ).toMatchObject({ kind: "stored" });
+
+    const reopened = await openTxtbxRuntime({
+      ...options,
+      storage,
+      models: scriptedModels(({ messages }) =>
+        notice(messages.at(-1)) ? call(LIST_WORKS_TOOL) : fauxAssistantMessage("Read failure"),
+      ),
+    });
+    onTestFinished(() => reopened.close());
+    // Recovery itself must start the notice run, without a new prompt or idle wait.
+    await expect
+      .poll(async () => (await reopened.root.context(context)).messages.at(-1))
+      .toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "Read failure" }],
+      });
+    expect((await workerTasks(reopened))[0]?.state).toMatchObject({
+      status: "terminal",
+      outcome: { status: "faulted" },
+    });
+    const error =
+      scenario === "restart cutoff" ? expect.stringContaining("cut off 5 times") : alreadyFaulted;
+    expect((await reopened.inspect()).ledger.works[workId]).toMatchObject({
+      status: "failed",
+      error,
+    });
+    expect(
+      (await reopened.timeline.page())?.events.flatMap(({ item }) =>
+        item.type === "work" && item.itemId === workId ? [item.record.status] : [],
+      ),
+    ).toEqual(["running", "failed"]);
+    const { messages } = await reopened.root.context(context);
+    expect(messages.flatMap((message) => (notice(message) ? [message.content] : []))).toEqual([
+      noticeText(workId, "failed"),
+    ]);
+    expect(resultValue(messages, LIST_WORKS_TOOL)).toMatchObject([
+      { work: { id: workId }, status: "failed", report: { status: "failed", summary: error } },
+    ]);
+    await reopened.waitForIdle();
+    expect(await reopened.runState()).toEqual({ active: false, queued: 0 });
+    expect(await reopened.abort()).toEqual({ status: "idle" });
+  },
+);
+
 it("resumes a placed completion notice even when the worker task is already terminal", async ({
   onTestFinished,
 }) => {
@@ -396,8 +514,8 @@ function notice(message: Message | undefined): message is Message & { content: s
   );
 }
 
-function noticeText(workId: string) {
-  return `Txtbx work finished: ${JSON.stringify({ workId, status: "completed" })}`;
+function noticeText(workId: string, status = "completed") {
+  return `Txtbx work finished: ${JSON.stringify({ workId, status })}`;
 }
 
 function resultValue(messages: ReadonlyArray<Message>, toolName: string) {

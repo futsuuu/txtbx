@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type {
   Conversation,
+  EntryId,
   Harness as PiHarness,
   Report,
   Storage,
@@ -129,7 +130,14 @@ export interface TxtbxRuntime {
   workerTimeline(
     workId: string,
   ): Promise<TimelineLog<WorkerTimelineItem, { workId: string }> | undefined>;
-  run(prompt: string, options?: { readonly requestId?: string }): Promise<TxtbxRunResult>;
+  run(
+    prompt: string,
+    options?: {
+      readonly requestId?: string;
+      /** Drain background work and return the newest settled answer, if any. */
+      readonly waitForIdle?: boolean;
+    },
+  ): Promise<TxtbxRunResult>;
   abort(): Promise<TxtbxAbortResult>;
   waitForIdle(): Promise<void>;
   runState(): Promise<RunState>;
@@ -238,18 +246,64 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     await root.abort(context);
   }
   await recordAbort();
+
+  let admission = Promise.resolve();
+  let reconciliations = Promise.resolve();
+  harness.observeCommits({
+    advance({ changes }) {
+      for (const change of changes) {
+        if (change.type !== "task") {
+          continue;
+        }
+        const { value: task } = change;
+        if (
+          task.kind === WORKER_TASK_KIND &&
+          task.conversationId === root.id &&
+          task.state.status === "terminal" &&
+          task.state.outcome.status !== "completed" &&
+          task.state.outcome.status !== "aborted" &&
+          task.input !== null &&
+          typeof task.input === "object" &&
+          "id" in task.input &&
+          typeof task.input.id === "string"
+        ) {
+          // Pi can fault a worker without calling its phase or abort handler.
+          // Admit the notice after the publication and any ongoing user abort.
+          const workId = task.input.id;
+          reconciliations = admit(() => workerProvider.reconcile(workId, context));
+          // Shutdown can interrupt this commit; the next open will check the ledger again.
+          void reconciliations.catch(() => undefined);
+        }
+      }
+    },
+    end() {},
+  });
+  const runningOnOpen = await root.commit(async (tx) => {
+    const { works } = await tx.doc(LedgerDoc, root.id);
+    return Object.keys(works).filter((id) => works[id]?.status === "running");
+  }, context);
+  let startupReconciliation: Promise<void> | undefined;
+  function reconcileStartupWorks(): Promise<void> {
+    // Pi allows only one admission per transaction. Each repair rechecks its row and owner.
+    return (startupReconciliation ??= (async () => {
+      for (const id of runningOnOpen) {
+        await workerProvider.reconcile(id, context);
+      }
+    })());
+  }
+
   let deferredConfiguration: Promise<void> | undefined;
   if (
     options.resume === undefined ||
     options.resume === true ||
-    (options.resume === "on_run" && (await hasWorkerRecovery()))
+    (options.resume === "on_run" && (runningOnOpen.length > 0 || (await hasWorkerRecovery())))
   ) {
     await (deferredConfiguration = root.configure(rootAgent, context));
+    await reconcileStartupWorks();
     harness.resume();
   }
-  let admission = Promise.resolve();
 
-  // Serialize prompt admission with abort, not the runs themselves. In
+  // Serialize input admission with abort, not the runs themselves. In
   // particular, don't let a new run start while abort drains the old scope.
   function admit<Result>(operation: () => Promise<Result>): Promise<Result> {
     const result = admission.then(operation);
@@ -263,6 +317,23 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
   async function configureForInput(): Promise<void> {
     if (options.resume === "on_run") {
       await (deferredConfiguration ??= root.configure(rootAgent, context));
+    }
+    await reconcileStartupWorks();
+  }
+
+  async function waitForIdle(): Promise<void> {
+    await reconcileStartupWorks();
+    // A fault's repair can start a notice run after the owner becomes terminal.
+    // Wait again if one was queued during the idle check.
+    for (;;) {
+      const repairs = reconciliations;
+      await repairs;
+      await root.waitForIdle(context);
+      const { tasks } = await harness.inspect(context);
+      if (tasks.length === 0 && repairs === reconciliations) {
+        return;
+      }
+      await Promise.all(tasks.map(({ record }) => harness.waitForTask(record.id, context)));
     }
   }
 
@@ -390,6 +461,46 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     }, context);
   }
 
+  async function submitRun(prompt: string, requestId: string | undefined) {
+    return admit(async () => {
+      await configureForInput();
+      if (requestId === undefined) {
+        return root.submit({ type: "input", content: prompt }, context);
+      }
+      const id = await root.commit(async (tx) => {
+        const requests = await tx.doc(RunRequestsDoc, root.id);
+        const key = `request:${requestId}`;
+        if (Object.hasOwn(requests, key)) {
+          if (requests[key] !== prompt) {
+            throw new RunRequestConflictError();
+          }
+          return root.admit(tx, { type: "input", content: prompt, requestId });
+        }
+        // Pi already deduplicated by ID before txtbx recorded the prompt. Verify
+        // a legacy submission in this transaction before adopting it.
+        const existing = await tx.submissionByRequest(root.id, requestId);
+        if (existing !== undefined) {
+          const original = await legacyPrompt(tx, existing);
+          if (original === undefined) {
+            throw new LegacyRunPromptUnavailableError();
+          }
+          if (original !== prompt) {
+            throw new RunRequestConflictError();
+          }
+        }
+        const id =
+          existing?.id ?? (await root.admit(tx, { type: "input", content: prompt, requestId }));
+        requests[key] = prompt;
+        return id;
+      }, context);
+      const handle = await harness.submission(id, context);
+      if (handle === undefined) {
+        throw new Error("admitted run submission is missing");
+      }
+      return handle;
+    });
+  }
+
   return {
     harness,
     root,
@@ -400,68 +511,78 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
     },
 
     async run(prompt, runOptions = {}) {
-      const submission = await admit(async () => {
-        await configureForInput();
-        const { requestId } = runOptions;
-        if (requestId === undefined) {
-          return root.submit({ type: "input", content: prompt }, context);
+      let latestAnswer: EntryId | undefined;
+      // A follow-up can settle before the caller gets the first answer. Watch
+      // from admission and use only settled answers, not tool calls or partials.
+      const observation = runOptions.waitForIdle
+        ? harness.observeCommits({
+            advance({ changes }) {
+              for (const change of changes) {
+                if (change.type !== "submission") {
+                  continue;
+                }
+                const { value } = change;
+                if (
+                  value.conversationId === root.id &&
+                  value.type === "input" &&
+                  value.status === "done" &&
+                  (latestAnswer === undefined || value.answer > latestAnswer)
+                ) {
+                  latestAnswer = value.answer;
+                }
+              }
+            },
+            end() {},
+          })
+        : undefined;
+      try {
+        const submission = await submitRun(prompt, runOptions.requestId);
+        const settled = await submission.wait(context);
+        if (
+          settled.status === "unanswered" &&
+          "reason" in settled &&
+          settled.reason === "aborted"
+        ) {
+          // Pi settles submissions before the abort response records the ledger updates.
+          await admission;
         }
-        const id = await root.commit(async (tx) => {
-          const requests = await tx.doc(RunRequestsDoc, root.id);
-          const key = `request:${requestId}`;
-          if (Object.hasOwn(requests, key)) {
-            if (requests[key] !== prompt) {
-              throw new RunRequestConflictError();
-            }
-            return root.admit(tx, { type: "input", content: prompt, requestId });
-          }
-          // Pi already deduplicated by ID before txtbx recorded the prompt. Verify
-          // a legacy submission in this transaction before adopting it.
-          const existing = await tx.submissionByRequest(root.id, requestId);
-          if (existing !== undefined) {
-            const original = await legacyPrompt(tx, existing);
-            if (original === undefined) {
-              throw new LegacyRunPromptUnavailableError();
-            }
-            if (original !== prompt) {
-              throw new RunRequestConflictError();
-            }
-          }
-          const id =
-            existing?.id ?? (await root.admit(tx, { type: "input", content: prompt, requestId }));
-          requests[key] = prompt;
-          return id;
-        }, context);
-        const handle = await harness.submission(id, context);
-        if (handle === undefined) {
-          throw new Error("admitted run submission is missing");
+        if (runOptions.waitForIdle) {
+          await waitForIdle();
         }
-        return handle;
-      });
-      const settled = await submission.wait(context);
-      if (settled.status === "unanswered" && "reason" in settled && settled.reason === "aborted") {
-        // Pi settles submissions before the abort response records the ledger updates.
-        await admission;
+        const { ledger, surfaces } = await readLedgerAndSurfaces();
+        const originalAnswer = settled.type === "input" ? settled.answer : undefined;
+        const baseline = originalAnswer ?? settled.entry;
+        const answerId =
+          latestAnswer !== undefined && baseline !== undefined && latestAnswer > baseline
+            ? latestAnswer
+            : originalAnswer;
+        const answer =
+          answerId === undefined
+            ? ""
+            : assistantEntryText(
+                await root.commit((tx) => tx.entry(AssistantEntry, answerId), context),
+              );
+        if (settled.status === "done" && settled.type === "input") {
+          return { status: "done", answer, ledger, surfaces };
+        }
+        return {
+          status: "unanswered",
+          answer,
+          reason:
+            settled.status === "unanswered" && "reason" in settled
+              ? String(settled.reason)
+              : settled.status,
+          ledger,
+          surfaces,
+        };
+      } finally {
+        observation?.detach();
       }
-      const { ledger, surfaces } = await readLedgerAndSurfaces();
-      if (settled.status === "done" && settled.type === "input") {
-        const answer = await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
-        return { status: "done", answer: assistantEntryText(answer), ledger, surfaces };
-      }
-      return {
-        status: "unanswered",
-        answer: "",
-        reason:
-          settled.status === "unanswered" && "reason" in settled
-            ? String(settled.reason)
-            : settled.status,
-        ledger,
-        surfaces,
-      };
     },
 
     abort() {
       return admit(async () => {
+        await reconcileStartupWorks();
         const pending = await root.commit(async (tx) => {
           const projection = await tx.doc(AbortProjectionDoc, root.id);
           if (projection.pending !== undefined) {
@@ -490,18 +611,7 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
       });
     },
 
-    async waitForIdle() {
-      // The standalone host must keep the runtime open for notices admitted
-      // by workers after the original prompt settles.
-      for (;;) {
-        await root.waitForIdle(context);
-        const { tasks } = await harness.inspect(context);
-        if (tasks.length === 0) {
-          return;
-        }
-        await Promise.all(tasks.map(({ record }) => harness.waitForTask(record.id, context)));
-      }
-    },
+    waitForIdle,
 
     runState() {
       return root.commit(async (tx) => {
