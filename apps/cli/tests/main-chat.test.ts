@@ -42,6 +42,7 @@ import {
 } from "@txtbx/runtime-pi";
 import type {
   MainChatProjects,
+  MainInboxPort,
   Storage,
   TxtbxMainChatRuntime,
   TxtbxRuntime,
@@ -829,16 +830,573 @@ it("closes a project opened by a main-chat tool while daemon shutdown drains it"
   expect(await getRuntime(id).harness.closed).toEqual({ kind: "closed" });
 });
 
+it("returns a main question's answer to its originating project exactly once", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const { daemon, main, project, getMain, getRuntime } = await start();
+  const target = await createTestProject(daemon.url, directory, "Target");
+  const other = await createTestProject(daemon.url, directory, "Other");
+  const mainUrl = `${daemon.url}/main`;
+  await getJson(`${target.url}/snapshot`);
+  await expect(access(join(directory, "state", "main.sqlite"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  project.setResponses([
+    call("send_to_main", { type: "question", title: "Keep old exports readable?" }),
+    fauxAssistantMessage("Asked main for a decision"),
+  ]);
+  expect(await run(target.url, { prompt: "Ask about compatibility" })).toMatchObject({
+    answer: "Asked main for a decision",
+  });
+  const [question] = await getMain().listInbox();
+  expect(question).toMatchObject({ projectId: target.id, type: "question", status: "open" });
+  expect(await getMain().runState()).toEqual({ active: false, queued: 0 });
+  expect(await getMain().timeline.page()).toMatchObject({
+    events: [{ item: { type: "inbox.item", record: question } }],
+  });
+  main.setResponses([
+    call("list_inbox"),
+    (transcript) => {
+      expect(JSON.parse(resultText(transcript, "list_inbox"))).toEqual([question]);
+      return fauxAssistantMessage("Should we keep old exports readable?");
+    },
+  ]);
+  expect(await run(mainUrl, { prompt: "Any questions?" })).toMatchObject({
+    answer: "Should we keep old exports readable?",
+    ledger: { inbox: { [question.id]: question } },
+  });
+
+  const started = latch();
+  const release = latch();
+  project.setResponses([
+    async () => {
+      started.resolve();
+      await release.promise;
+      return fauxAssistantMessage("Finished the current turn");
+    },
+    fauxAssistantMessage("Received the decision"),
+  ]);
+  const busy = run(target.url, { prompt: "Keep working" });
+  const reply = {
+    projectId: target.id,
+    type: "instruction",
+    title: "Keep old exports readable",
+    body: "Preserve compatibility with existing exports when changing the format.",
+    relatedId: question.id,
+  };
+  const markDone = call("mark_inbox_item_done", { inboxItemId: question.id });
+  let instructionId = "";
+  try {
+    await started.promise;
+    main.setResponses([
+      call("send_to_project", reply),
+      (transcript) => {
+        const instruction = inboxResult(transcript, "send_to_project");
+        expect(instruction).toMatchObject({
+          type: reply.type,
+          relatedId: question.id,
+          status: "open",
+        });
+        instructionId = instruction.id;
+        return markDone;
+      },
+      () => call("send_to_project", { ...reply, title: ` ${reply.title} ` }),
+      (transcript) => {
+        expect(inboxResult(transcript, "send_to_project").id).toBe(instructionId);
+        return call("send_to_project", { ...reply, body: "Change the decision" });
+      },
+      (transcript) => {
+        expect(resultText(transcript, "send_to_project", true)).toContain(
+          "different inbox item content",
+        );
+        return fauxAssistantMessage("Decision delivered");
+      },
+    ]);
+    expect(await run(mainUrl, { prompt: "Yes, keep compatibility" })).toMatchObject({
+      answer: "Decision delivered",
+      ledger: { inbox: { [question.id]: { status: "done" } } },
+    });
+    expect(await getRuntime(target.id).runState()).toEqual({ active: true, queued: 1 });
+    expect(await getJson(`${other.url}/inbox`)).toEqual([]);
+  } finally {
+    release.resolve();
+    await busy;
+  }
+  const runtime = getRuntime(target.id);
+  await runtime.waitForIdle();
+  expect(await runtime.listInbox()).toMatchObject([{ id: instructionId, relatedId: question.id }]);
+  const { messages } = await runtime.root.context(BACKGROUND_CONTEXT);
+  expect(messages.filter(({ role }) => role === "user").map(({ content }) => content)).toEqual([
+    "Ask about compatibility",
+    "Keep working",
+    `New txtbx inbox item: ${instructionId}. Use list_inbox to read it.`,
+  ]);
+});
+
+it.for(["instruction", "question"] as const)(
+  "requires a delivered final notice to close a project %s and processes the notice on the next main turn",
+  async (type, { onTestFinished }) => {
+    const { directory, start } = await mainChatFixture(onTestFinished);
+    const { daemon, main, project, getMain, getRuntime } = await start();
+    const target = await createTestProject(daemon.url, directory, "Target");
+    const other = await createTestProject(daemon.url, directory, "Other");
+    const mainUrl = `${daemon.url}/main`;
+    project.setResponses([fauxAssistantMessage("Received")]);
+    main.setResponses([
+      call("send_to_project", { projectId: target.id, type, title: "Verify export totals" }),
+      fauxAssistantMessage("Sent for verification"),
+    ]);
+    expect(await run(mainUrl, { prompt: "Check the export totals in Target" })).toMatchObject({
+      answer: "Sent for verification",
+    });
+    const runtime = getRuntime(target.id);
+    await runtime.waitForIdle();
+    const [item] = await runtime.listInbox();
+    // Simulate another project's report being present in main's database. A real
+    // orchestrator cannot link to another project's inbox item in the first place.
+    const otherReport = await getMain().receiveFromProject(other.id, {
+      type: "notice",
+      title: "Someone else's totals match",
+      relatedId: item.id,
+      result: true,
+    });
+    const closeItem = () => call("update_inbox_item", { inboxItemId: item.id, status: "done" });
+    const report = {
+      type: "notice",
+      relatedId: item.id,
+      title: "Totals verified",
+      body: "They match the export.",
+    };
+    project.setResponses([
+      call("send_to_main", { type: "question", title: "Which totals?", relatedId: item.id }),
+      closeItem(),
+      (transcript) => {
+        expect(resultText(transcript, "update_inbox_item", true)).toContain(
+          "needs a delivered result notice",
+        );
+        return call("send_to_main", report);
+      },
+      (transcript) => {
+        expect(inboxResult(transcript, "send_to_main")).toMatchObject({
+          ...report,
+          projectId: target.id,
+        });
+        return closeItem();
+      },
+      (transcript) => {
+        expect(inboxResult(transcript, "update_inbox_item").status).toBe("done");
+        return call("send_to_main", report);
+      },
+      (transcript) => {
+        const notice = inboxResult(transcript, "send_to_main");
+        const notices = transcript.messages.filter(
+          (message) => message.role === "toolResult" && message.toolName === "send_to_main",
+        );
+        expect(notices.at(-1)?.content).toEqual(notices.at(-2)?.content);
+        expect(notice).toMatchObject({ ...report, projectId: target.id });
+        return closeItem();
+      },
+      fauxAssistantMessage("Verified and reported"),
+    ]);
+    expect(await run(target.url, { prompt: "Process the totals item" })).toMatchObject({
+      answer: "Verified and reported",
+      ledger: { inbox: { [item.id]: { status: "done" } } },
+    });
+    expect(
+      (await runtime.timeline.page())?.events.filter(({ item }) => item.type === "inbox.item"),
+    ).toHaveLength(2);
+    expect(await getMain().runState()).toEqual({ active: false, queued: 0 });
+    const [unrelated, clarification, result] = await getMain().listInbox();
+    expect(unrelated).toEqual(otherReport);
+    expect(clarification).toMatchObject({ type: "question", relatedId: item.id });
+    expect(result).toMatchObject({ ...report, status: "open", projectId: target.id });
+    main.setResponses([
+      call("list_inbox"),
+      (transcript) => {
+        expect(JSON.parse(resultText(transcript, "list_inbox"))).toEqual([
+          unrelated,
+          clarification,
+          result,
+        ]);
+        return call("mark_inbox_item_done", { inboxItemId: result.id });
+      },
+      fauxAssistantMessage("Target verified the totals"),
+    ]);
+    expect(await run(mainUrl, { prompt: "Any results from Target?" })).toMatchObject({
+      answer: "Target verified the totals",
+      ledger: { inbox: { [result.id]: { status: "done" } } },
+    });
+  },
+);
+
+it("reports proposal declines and verified completion explicitly without closing accepted proposals", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const { daemon, project, getRuntime, getMain } = await start();
+  const target = await createTestProject(daemon.url, directory, "Target");
+  project.setResponses([fauxAssistantMessage("Received"), fauxAssistantMessage("Received")]);
+  for (const title of ["Remove old export support", "Verify new export"]) {
+    expect((await post(`${target.url}/inbox`, { type: "proposal", title })).status).toBe(201);
+  }
+  const runtime = getRuntime(target.id);
+  await runtime.waitForIdle();
+  const [declined, accepted] = await runtime.listInbox();
+  const reason = "Old exports must stay readable";
+  const outcome = "New exports round-trip correctly";
+  const expectedReports = [
+    { type: "notice", relatedId: declined.id, title: "Declined", body: reason },
+    { type: "notice", relatedId: accepted.id, title: "Completed", body: outcome },
+  ];
+  let taskId = "";
+  project.setResponses([
+    call("update_inbox_item", {
+      inboxItemId: declined.id,
+      status: "declined",
+      statusReason: reason,
+    }),
+    call("send_to_main", expectedReports[0]),
+    call("create_task", { title: "Check export round-trip", inboxItemIds: [accepted.id] }),
+    (transcript) => {
+      taskId = parseWire(TaskRecordSchema, JSON.parse(resultText(transcript, "create_task"))).id;
+      return call("update_inbox_item", { inboxItemId: accepted.id, status: "accepted" });
+    },
+    () => call("update_task", { taskId, status: "done", result: outcome }),
+    call("send_to_main", expectedReports[1]),
+    fauxAssistantMessage("Reported both outcomes"),
+  ]);
+  expect(await run(target.url, { prompt: "Triage the two proposals" })).toMatchObject({
+    answer: "Reported both outcomes",
+    ledger: {
+      inbox: {
+        [declined.id]: { status: "declined", statusReason: reason },
+        [accepted.id]: { status: "accepted" },
+      },
+    },
+  });
+  expect(await runtime.listTasks()).toMatchObject([
+    { status: "done", result: outcome, inboxItemIds: [accepted.id] },
+  ]);
+  expect(await getMain().listInbox()).toMatchObject(expectedReports);
+});
+
+it("rejects invalid reply references, recipient projects, and project-to-main types", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const { daemon, main, project, getMain, getRuntime } = await start();
+  const target = await createTestProject(daemon.url, directory, "Target");
+  const other = await createTestProject(daemon.url, directory, "Other");
+  const mainUrl = `${daemon.url}/main`;
+  await getJson(`${mainUrl}/snapshot`);
+  const question = await getMain().receiveFromProject(target.id, {
+    type: "question",
+    title: "Keep the old format?",
+    creationKey: "question",
+  });
+  const notice = await getMain().receiveFromProject(target.id, {
+    type: "notice",
+    title: "Finished",
+    creationKey: "notice",
+  });
+  project.setResponses([fauxAssistantMessage("Received the notice")]);
+  expect((await post(`${target.url}/inbox`, { type: "notice", title: "FYI" })).status).toBe(201);
+  await getRuntime(target.id).waitForIdle();
+  const [projectNotice] = await getRuntime(target.id).listInbox();
+  const unknownId = "inbox-06ab83c8-f000-4646-855b-4cdf4189b903";
+  const defaultReply = {
+    type: "instruction",
+    title: "Keep it",
+    projectId: target.id,
+    relatedId: question.id,
+  };
+  const mainErrors = [
+    [{ relatedId: "bad-format" }, "Expected an inbox ID"],
+    [{ relatedId: unknownId }, "unknown inbox item"],
+    [{ projectId: other.id }, "belongs to a different project"],
+    [{ relatedId: notice.id }, "can only reply to a main inbox question"],
+    [{ type: "notice" }, "Only project instructions"],
+  ] as const;
+  main.setResponses([
+    call("send_to_project", { ...defaultReply, ...mainErrors[0][0] }),
+    ...mainErrors.map(([, error], index) => (transcript: { messages: ReadonlyArray<Message> }) => {
+      expect(resultText(transcript, "send_to_project", true)).toContain(error);
+      const next = mainErrors[index + 1];
+      return next === undefined
+        ? fauxAssistantMessage("No reply delivered")
+        : call("send_to_project", { ...defaultReply, ...next[0] });
+    }),
+  ]);
+  expect(await run(mainUrl, { prompt: "Try invalid answers" })).toMatchObject({
+    answer: "No reply delivered",
+  });
+  expect(await getJson(`${target.url}/inbox`)).toEqual([projectNotice]);
+  expect(await getJson(`${other.url}/inbox`)).toEqual([]);
+
+  const outbound = { type: "notice", title: "Invalid report" };
+  project.setResponses([
+    call("send_to_main", { ...outbound, relatedId: unknownId }),
+    (transcript) => {
+      expect(resultText(transcript, "send_to_main", true)).toContain("unknown inbox item");
+      return call("send_to_main", { ...outbound, relatedId: projectNotice.id });
+    },
+    (transcript) => {
+      expect(resultText(transcript, "send_to_main", true)).toContain(
+        "Cannot reply to a project inbox notice",
+      );
+      return call("send_to_main", { ...outbound, type: "instruction" });
+    },
+    (transcript) => {
+      resultText(transcript, "send_to_main", true);
+      return call("send_to_main", { ...outbound, type: "proposal" });
+    },
+    (transcript) => {
+      resultText(transcript, "send_to_main", true);
+      return fauxAssistantMessage("No report delivered");
+    },
+  ]);
+  expect(await run(target.url, { prompt: "Try invalid reports" })).toMatchObject({
+    answer: "No report delivered",
+  });
+  expect(await getMain().listInbox()).toEqual([question, notice]);
+});
+
+it("replays a project send after restarting both databases and isolates identical task IDs", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const sends: Array<MockInstance<MainInboxPort["send"]>> = [];
+  const configureMainInbox = (port: MainInboxPort) => sends.push(vi.spyOn(port, "send"));
+  const original = await start({ openProjectStorage: interruptToolResults, configureMainInbox });
+  const target = await createTestProject(original.daemon.url, directory, "Target");
+  const requestId = "send-once";
+  const prompt = "Share the report";
+  const report = { type: "notice", title: "Report for main" };
+  original.project.setResponses([call("send_to_main", report)]);
+  await getJson(`${target.url}/snapshot`);
+  const sender = original.getRuntime(target.id);
+  await expect(sender.run(prompt, { requestId })).rejects.toThrow();
+  expect(await sender.harness.closed).toMatchObject({ kind: "failed" });
+  const [delivered] = await original.getMain().listInbox();
+  expect(delivered).toMatchObject({ ...report, projectId: target.id });
+  await original.daemon.close();
+
+  const restarted = await start({ configureMainInbox });
+  restarted.project.setResponses([
+    (transcript) => {
+      expect(inboxResult(transcript, "send_to_main")).toEqual(delivered);
+      return fauxAssistantMessage("Already delivered");
+    },
+  ]);
+  expect(
+    await run(`${restarted.daemon.url}/projects/${target.id}`, { prompt, requestId }),
+  ).toMatchObject({ answer: "Already delivered" });
+  const mainRuntime = restarted.getMain();
+  expect(await mainRuntime.listInbox()).toEqual([delivered]);
+  expect((await mainRuntime.timeline.page())?.events.map(({ item }) => item)).toEqual([
+    { type: "inbox.item", itemId: delivered.id, record: delivered },
+  ]);
+  const other = await createTestProject(restarted.daemon.url, directory, "Other");
+  await getJson(`${other.url}/snapshot`);
+  restarted.project.setResponses([
+    call("send_to_main", report),
+    fauxAssistantMessage("Other report delivered"),
+  ]);
+  expect(await run(other.url, { prompt, requestId })).toMatchObject({
+    answer: "Other report delivered",
+  });
+  const creationKeys = sends.map((send) => send.mock.calls[0]?.[0]);
+  expect(creationKeys[0]).toHaveProperty("creationKey", expect.stringMatching(/^\d+$/));
+  expect(creationKeys).toEqual([creationKeys[0], creationKeys[0], creationKeys[0]]);
+  expect(await mainRuntime.listInbox()).toMatchObject([
+    delivered,
+    { ...report, projectId: other.id },
+  ]);
+  expect(await mainRuntime.runState()).toEqual({ active: false, queued: 0 });
+});
+
+it.for(["before commit", "after commit"] as const)(
+  "aborts an outbound delivery %s without undoing committed records",
+  async (when, { onTestFinished }) => {
+    const { directory, start } = await mainChatFixture(onTestFinished);
+    const { daemon, project, getMain } = await start();
+    const target = await createTestProject(daemon.url, directory, "Target");
+    await getJson(`${daemon.url}/main/snapshot`);
+    const main = getMain();
+    const staged = latch();
+    const release = latch();
+    if (when === "before commit") {
+      const commit = main.root.commit.bind(main.root);
+      vi.spyOn(main.root, "commit").mockImplementationOnce((operation, context) =>
+        commit(async (tx) => {
+          const appendEntry = tx.appendEntry.bind(tx);
+          vi.spyOn(tx, "appendEntry").mockImplementationOnce(async (...args) => {
+            const entry = await appendEntry(...args);
+            staged.resolve();
+            await release.promise;
+            return entry;
+          });
+          return operation(tx);
+        }, context),
+      );
+    }
+    const receive = main.receiveFromProject.bind(main);
+    const delivery = vi
+      .spyOn(main, "receiveFromProject")
+      .mockImplementationOnce(async (...args) => {
+        const item = await receive(...args);
+        if (when === "after commit") {
+          staged.resolve();
+          await release.promise;
+        }
+        return item;
+      });
+    project.setResponses([call("send_to_main", { type: "notice", title: "Report" })]);
+    const running = run(target.url, { prompt: "Send a report" });
+    try {
+      await staged.promise;
+      await abortBeforeRelease(target.url, delivery.mock.lastCall?.[2], release.resolve);
+    } finally {
+      release.resolve();
+    }
+    expect(await running).toMatchObject({ status: "unanswered", reason: "aborted" });
+    const items = await main.listInbox();
+    expect((await main.timeline.page())?.events.map(({ item }) => item)).toEqual(
+      items.map((record) => ({ type: "inbox.item", itemId: record.id, record })),
+    );
+    if (when === "before commit") {
+      expect(items).toEqual([]);
+    } else {
+      expect(items).toMatchObject([{ title: "Report", projectId: target.id, status: "open" }]);
+    }
+    expect(await main.runState()).toEqual({ active: false, queued: 0 });
+  },
+);
+
+it("delivers in both directions while both chats have active turns", async ({ onTestFinished }) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const { daemon, main, project, getMain, getRuntime } = await start();
+  const target = await createTestProject(daemon.url, directory, "Target");
+  const mainUrl = `${daemon.url}/main`;
+  const mainStarted = latch();
+  const projectStarted = latch();
+  const release = latch();
+  main.setResponses([
+    async () => {
+      mainStarted.resolve();
+      await release.promise;
+      return call("send_to_project", {
+        type: "instruction",
+        projectId: target.id,
+        title: "Verify the report",
+      });
+    },
+    (transcript) => {
+      expect(inboxResult(transcript, "send_to_project").title).toBe("Verify the report");
+      return fauxAssistantMessage("Instruction delivered");
+    },
+  ]);
+  project.setResponses([
+    async () => {
+      projectStarted.resolve();
+      await release.promise;
+      return call("send_to_main", { type: "notice", title: "Report ready" });
+    },
+    (transcript) => {
+      expect(inboxResult(transcript, "send_to_main").title).toBe("Report ready");
+      return fauxAssistantMessage("Report delivered");
+    },
+    fauxAssistantMessage("Instruction received"),
+  ]);
+  const mainRun = run(mainUrl, { prompt: "Ask Target to verify the report" });
+  const projectRun = run(target.url, { prompt: "Let main know the report is ready" });
+  try {
+    await Promise.all([mainStarted.promise, projectStarted.promise]);
+  } finally {
+    release.resolve();
+  }
+  const [mainResult, projectResult] = await Promise.all([mainRun, projectRun]);
+  expect(mainResult.answer).toBe("Instruction delivered");
+  expect(projectResult.answer).toBe("Report delivered");
+  expect(await getMain().listInbox()).toMatchObject([{ type: "notice", title: "Report ready" }]);
+  expect(await getRuntime(target.id).listInbox()).toMatchObject([
+    { type: "instruction", title: "Verify the report" },
+  ]);
+});
+
+it("drains an in-flight project send and rejects port operations during and after shutdown", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  let port: MainInboxPort | undefined;
+  const { daemon, getMain } = await start({
+    configureMainInbox: (mainInbox) => {
+      port = mainInbox;
+    },
+  });
+  const target = await createTestProject(daemon.url, directory, "Target");
+  await getJson(`${target.url}/snapshot`);
+  await getJson(`${daemon.url}/main/snapshot`);
+  assert(port !== undefined);
+  const main = getMain();
+  const arrived = latch();
+  const release = latch();
+  onTestFinished(release.resolve);
+  const receive = main.receiveFromProject.bind(main);
+  const delivery = vi.spyOn(main, "receiveFromProject").mockImplementationOnce(async (...args) => {
+    arrived.resolve();
+    await release.promise;
+    return receive(...args);
+  });
+  const close = vi.spyOn(main, "close");
+  const input = {
+    type: "notice",
+    title: "In flight at shutdown",
+    creationKey: "in-flight",
+  } as const;
+  const inFlight = port.send(input, undefined);
+  await arrived.promise;
+  const closing = daemon.close();
+  const unavailable = "Main inbox delivery is unavailable during daemon shutdown";
+  try {
+    await expect.poll(() => port?.hasResultNotice("unused").catch(String)).toContain(unavailable);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+  }
+  expect(await inFlight).toMatchObject({ title: input.title, projectId: target.id });
+  await closing;
+  expect(close).toHaveBeenCalledOnce();
+  await expect(port.send({ ...input, creationKey: "late" }, undefined)).rejects.toThrow(
+    unavailable,
+  );
+  await expect(port.hasResultNotice("unused")).rejects.toThrow(unavailable);
+  expect(delivery).toHaveBeenCalledOnce();
+  expect(await main.harness.closed).toEqual({ kind: "closed" });
+});
+
+function inboxResult(transcript: { messages: ReadonlyArray<Message> }, tool: string) {
+  return parseWire(InboxItemSchema, JSON.parse(resultText(transcript, tool)));
+}
+
+async function createTestProject(daemonUrl: string, directory: string, name: string) {
+  const root = join(directory, name);
+  await mkdir(root);
+  const project = await registerProject(daemonUrl, name, root);
+  return { ...project, url: `${daemonUrl}/projects/${project.id}` };
+}
+
 async function abortBeforeRelease(
-  mainUrl: string,
+  senderUrl: string,
   signal: AbortSignal | undefined,
   release: () => void,
 ) {
-  assert(signal !== undefined, "main chat did not forward the tool's abort signal");
+  assert(signal !== undefined, "sender did not forward the tool's abort signal");
   expect(signal.aborted).toBe(false);
   const aborted = latch();
   signal.addEventListener("abort", aborted.resolve, { once: true });
-  const pending = post(`${mainUrl}/abort`, {});
+  const pending = post(`${senderUrl}/abort`, {});
   await aborted.promise;
   release();
   const response = await pending;
@@ -873,9 +1431,14 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
   async function start(
     options: {
       tokensPerSecond?: number;
-      beforeListen?: (main: ReturnType<typeof fauxProvider>) => void;
+      beforeListen?: (
+        main: ReturnType<typeof fauxProvider>,
+        project: ReturnType<typeof fauxProvider>,
+      ) => void;
       openMainStorage?: (databasePath: string) => Promise<Storage>;
+      openProjectStorage?: (databasePath: string) => Promise<Storage>;
       configureProjects?: (projects: MainChatProjects) => void;
+      configureMainInbox?: (mainInbox: MainInboxPort) => void;
     } = {},
   ) {
     const main = fauxProvider({
@@ -899,21 +1462,23 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
     const projectModels = createModels();
     projectModels.setProvider(project.provider);
     projectModels.setProvider(worker.provider);
-    options.beforeListen?.(main);
+    options.beforeListen?.(main, project);
     const runtimes = new Map<string, TxtbxRuntime>();
     let mainRuntime: TxtbxMainChatRuntime | undefined;
     const daemon = await startDaemon({
       stateDirectory,
       port: 0,
       shutdownGraceMs: 50,
-      async openRuntime(record, databasePath) {
+      async openRuntime(record, databasePath, mainInbox) {
+        options.configureMainInbox?.(mainInbox);
         await mkdir(dirname(databasePath), { recursive: true });
         const runtime = await openTxtbxRuntime({
-          storage: await openNodeSqliteStorage(databasePath),
+          storage: await (options.openProjectStorage ?? openNodeSqliteStorage)(databasePath),
           cwd: record.root,
           models: projectModels,
           orchestratorModel: DEMO_MODEL,
           workerModel,
+          mainInbox,
           resume: "on_run",
         });
         runtimes.set(record.id, runtime);

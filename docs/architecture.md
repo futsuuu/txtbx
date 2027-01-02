@@ -76,27 +76,32 @@ chat cannot mutate tasks, delegate, run file or shell operations, or publish
 surfaces. The target project's orchestrator receives the normal ID-only notice
 for deliveries and owns any execution.
 
-Host code can passively deliver questions and notices to main. Delivery records
-an item with the originating project ID and publishes a timeline upsert without
-submitting or queuing a Pi prompt. Main can read its own inbox with `list_inbox`
-and mark a notice done with `mark_inbox_item_done`; closing a question requires
-a linked instruction in the originating project. Project tools are not yet
-wired to deliver to main or create reply links.
+Registered project orchestrators use `send_to_main` to deliver questions and
+notices. Delivery records the originating project ID and publishes a timeline
+upsert without starting or queuing a Pi run. Main processes them on its next
+user-driven turn. It reads them with `list_inbox` and uses
+`mark_inbox_item_done` after processing a notice or delivering a related
+instruction to the originating project to answer a question.
 
 The conversation uses `main.sqlite` in the daemon state directory, which is
 also its cwd. The daemon opens it on first use if it is new and reopens an
 existing database at startup so queued turns can resume without an HTTP
 request. Shutdown closes its streams with the project streams and closes
-its runtime before the projects its tools might still open.
+its runtime before the projects its tools might still open. Before closing
+main, the daemon stops accepting project-to-main operations and drains those
+already in flight.
 
 Main-chat tools use the same registry as `GET /projects` and `POST /projects`.
 Registration checks the canonical root for duplicates and is not replayed
 automatically if interrupted: the model can check the registry before
 retrying. Tools that take a project ID open the target runtime just as the
 project API does, which can resume that project's background activity. An
-inbox item from main chat uses its durable tool task ID in a separate
-creation-key namespace in the target database. Replay returns the current
-item without admitting another notice.
+ordinary inbox item sent by an agent uses its durable tool task ID in the
+recipient database (scoped by originating project for deliveries to main).
+Answer instructions and final result notices instead use the item being
+answered as their key. Identical retries return the current recipient item
+without an extra timeline upsert or wake-up; different content conflicts.
+Delivery and closing the original item are separate commits.
 
 `GET /main/snapshot`, `GET /main/inbox`, `POST /main/run`, `POST /main/abort`,
 and `GET /main/events` use the project conversation payloads, write protections,
@@ -118,8 +123,11 @@ the main-chat timeline. There is no local main-chat mode.
 The ledger holds inbox items, tasks, works, and approvals. An inbox item
 starts `open`, and its type, title, and body are immutable. Only proposals can
 be accepted or declined, and only proposals can carry a status reason.
-Instructions and questions can be marked `done` after the orchestrator reports
-the result or answer in the project conversation. Notices can be marked `done`
+In daemon mode, a project instruction or question can be marked `done` only
+after a result or answer notice referencing it (`relatedId`) has been delivered
+to main. In standalone mode, the orchestrator reports in the project
+conversation instead. Proposal declines and completions can be reported to main
+explicitly; proposal reports are not automatic. Notices can be marked `done`
 after processing. `done` inbox items cannot be reopened.
 
 Tasks are non-nested implementation units and store the links (`inboxItemIds`)

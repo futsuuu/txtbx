@@ -18,13 +18,18 @@ import {
   LIST_WORKS_TOOL,
   structuredToolResult,
 } from "./extensions.ts";
-import { listInboxItems, readInboxItem, updateInboxItem } from "./inbox.ts";
+import { listInboxItems, readInboxItem, readInboxReference, updateInboxItem } from "./inbox.ts";
 
 export const LIST_PROJECTS_TOOL = "list_projects";
 export const CREATE_PROJECT_TOOL = "create_project";
 export const MARK_INBOX_ITEM_DONE_TOOL = "mark_inbox_item_done";
 export const LIST_PROJECT_INBOX_TOOL = "list_project_inbox";
 export const SEND_TO_PROJECT_TOOL = "send_to_project";
+
+export type ProjectDelivery = CreateInboxItemRequest & {
+  readonly creationKey: string;
+  readonly relatedId?: string | undefined;
+};
 
 export interface MainChatProjects {
   listProjects(): ReadonlyArray<ProjectRecord>;
@@ -35,10 +40,10 @@ export interface MainChatProjects {
   listProjectInbox(projectId: string): Promise<Array<InboxItem>>;
   listTasks(projectId: string): Promise<Array<TaskRecord>>;
   listWorks(projectId: string): Promise<Array<WorkRecord>>;
-  /** Commit an inbox item and its notice once per tool task in the target project. */
+  /** Commit an inbox item and its notice once per tool task or answered question. */
   sendToProject(
     projectId: string,
-    input: CreateInboxItemRequest & { readonly creationKey: string },
+    input: ProjectDelivery,
     signal: AbortSignal | undefined,
   ): Promise<InboxItem>;
 }
@@ -73,7 +78,7 @@ export function createMainChatExtension(
   const listInbox = defineTool({
     name: LIST_INBOX_TOOL,
     description:
-      "Read messages delivered to main chat. Each item identifies its originating project. Open questions need a user answer; open notices need to be read.",
+      "Read messages delivered to main chat. Each item identifies its originating project, where any answer must be returned. Open questions need a user answer; open notices need to be read.",
     parameters: obj({}),
     structuredOutputSchema: unsafe<Array<InboxItem>>(),
     replay: "safe",
@@ -135,22 +140,45 @@ export function createMainChatExtension(
   const sendToProject = defineTool({
     name: SEND_TO_PROJECT_TOOL,
     description:
-      "Deliver an item to the project identified by projectId. Use proposal for declinable work, instruction for required action, question for an answer, and notice for information only. Delivery is not proof of execution.",
+      "Deliver a message to the project identified by projectId. Use proposal for declinable work, instruction for required action, question for an answer, and notice for information only. Return a user's answer to a project question as an instruction with relatedId set to the main question ID. Delivery is not proof of execution.",
     parameters: obj({
       projectId: str(),
       type: oneOf(INBOX_ITEM_TYPES),
       title: str(),
       body: opt(str()),
+      relatedId: opt(str()),
     }),
     structuredOutputSchema: unsafe<InboxItem>(),
     replay: "safe",
     executionMode: "sequential",
     execute: async ({ projectId, ...input }, api, context) => {
       assertOrchestratorCapability("txtbx.inbox.send_to_project");
+      if (input.relatedId !== undefined) {
+        if (input.type !== "instruction") {
+          throw new TxtbxValidationError([
+            "Only project instructions can reply to main inbox items",
+          ]);
+        }
+        const relatedId = input.relatedId;
+        const item = await api.commit(
+          (tx) => readInboxReference(tx, rootConversationId(), relatedId),
+          context,
+        );
+        if (item.type !== "question") {
+          throw new TxtbxValidationError([
+            "A project instruction can only reply to a main inbox question",
+          ]);
+        }
+        if (item.projectId !== projectId) {
+          throw new TxtbxValidationError([
+            "The main inbox question belongs to a different project",
+          ]);
+        }
+      }
       return structuredToolResult(
         await projects.sendToProject(
           projectId,
-          { ...input, creationKey: String(api.taskId) },
+          { ...input, creationKey: input.relatedId ?? String(api.taskId) },
           context.abortSignal,
         ),
       );

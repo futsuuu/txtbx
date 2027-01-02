@@ -65,9 +65,13 @@ import {
 } from "./extensions.ts";
 import { createMainChatExtension } from "./main-chat.ts";
 import type { MainChatProjects } from "./main-chat.ts";
-import { MAIN_CHAT_INSTRUCTIONS, ORCHESTRATOR_INSTRUCTIONS } from "./prompts.ts";
-import { createInboxItem, listInboxItems } from "./inbox.ts";
-import type { MainInboxDelivery } from "./inbox.ts";
+import {
+  DAEMON_ORCHESTRATOR_INSTRUCTIONS,
+  MAIN_CHAT_INSTRUCTIONS,
+  ORCHESTRATOR_INSTRUCTIONS,
+} from "./prompts.ts";
+import { createInboxItem, INBOX_ITEM_CREATED_ENTRY, listInboxItems } from "./inbox.ts";
+import type { MainInboxDelivery, MainInboxPort, ProjectInboxCreationOptions } from "./inbox.ts";
 import { listTaskRecords } from "./tasks.ts";
 import {
   appendTimeline,
@@ -99,7 +103,8 @@ export type TxtbxRuntimeOptions = TxtbxConversationOptions & {
   readonly workerModel?: ModelRef;
   readonly workerThinkingLevel?: ThinkingLevel;
   readonly policy?: CapabilityPolicy;
-  /** Default true. False defers scheduling; "on_run" also resumes pending worker activity on open. */
+  readonly mainInbox?: MainInboxPort;
+  /** Default true. False defers scheduling; "on_run" resumes pending background activity on open. */
   readonly resume?: boolean | "on_run";
   readonly now?: () => Date;
 };
@@ -167,7 +172,7 @@ type ProjectOperations = {
   listWorks(): Promise<Array<WorkRecord>>;
   createInboxItem(
     input: CreateInboxItemRequest,
-    options?: { readonly source: "main-tool"; readonly signal?: AbortSignal | undefined },
+    options?: ProjectInboxCreationOptions,
   ): Promise<InboxItem>;
   publishSurface(input: SurfaceArtifactInput, principal?: Principal): Promise<SurfaceArtifact>;
   invokeSurfaceCapability(invocation: CapabilityInvocation): Promise<CapabilityResult>;
@@ -232,6 +237,7 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
       policy,
       workerProvider,
       now,
+      ...(options.mainInbox === undefined ? {} : { mainInbox: options.mainInbox }),
     });
     registry.install(CodingTools);
     registry.install(workerExtension);
@@ -270,7 +276,11 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
     extensions: [orchestratorExtension],
     tools: orchestratorExtension.tools ?? [],
     instructions:
-      mainChatProjects === undefined ? ORCHESTRATOR_INSTRUCTIONS : MAIN_CHAT_INSTRUCTIONS,
+      mainChatProjects !== undefined
+        ? MAIN_CHAT_INSTRUCTIONS
+        : options.mainInbox === undefined
+          ? ORCHESTRATOR_INSTRUCTIONS
+          : DAEMON_ORCHESTRATOR_INSTRUCTIONS,
     cwd,
     maxTurns: options.orchestratorMaxTurns ?? 32,
   };
@@ -351,7 +361,7 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
   if (
     options.resume === undefined ||
     options.resume === true ||
-    (options.resume === "on_run" && (runningOnOpen.length > 0 || (await hasWorkerRecovery())))
+    (options.resume === "on_run" && (runningOnOpen.length > 0 || (await hasBackgroundRecovery())))
   ) {
     await (deferredConfiguration = root.configure(rootAgent, context));
     await reconcileStartupWorks();
@@ -392,7 +402,7 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
     }
   }
 
-  async function hasWorkerRecovery(): Promise<boolean> {
+  async function hasBackgroundRecovery(): Promise<boolean> {
     const { tasks, submissions } = await harness.inspect(context);
     if (tasks.some(({ record }) => record.kind === WORKER_TASK_KIND)) {
       return true;
@@ -401,7 +411,7 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
       const piInbox = await tx.doc(InboxDoc, root.id);
       if (
         piInbox.items.some(
-          (item) => item.mode === "followUp" && item.entry?.kind === WORK_FINISHED_ENTRY,
+          (item) => item.mode === "followUp" && isBackgroundNotice(item.entry?.kind),
         )
       ) {
         return true;
@@ -411,7 +421,7 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
           submission.conversationId === root.id &&
           submission.type === "input" &&
           submission.status === "placed" &&
-          (await tx.entry(submission.entry))?.kind === WORK_FINISHED_ENTRY
+          isBackgroundNotice((await tx.entry(submission.entry))?.kind)
         ) {
           return true;
         }
@@ -734,7 +744,7 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
           async (tx) => {
             const record = await createInboxItem(
               tx,
-              { kind: "project", root, input, creationKey },
+              { kind: "project", root, input, creationKey, relatedId: creationOptions?.relatedId },
               now(),
             );
             // Discard the staged record and notice if cancelled before handing the transaction to Pi.
@@ -856,6 +866,10 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
   };
 
   return { conversation, project, receiveFromProject };
+}
+
+function isBackgroundNotice(kind: string | undefined): boolean {
+  return kind === WORK_FINISHED_ENTRY || kind === INBOX_ITEM_CREATED_ENTRY;
 }
 
 async function legacyPrompt(tx: Tx, submission: SubmissionRecord): Promise<string | undefined> {

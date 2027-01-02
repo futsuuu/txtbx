@@ -40,6 +40,7 @@ import {
 import type {
   ApprovalAction,
   MainChatProjects,
+  MainInboxPort,
   TimelineLog,
   TxtbxConversation,
   TxtbxMainChatRuntime,
@@ -85,7 +86,11 @@ export async function startDaemon({
   shutdownGraceMs = SHUTDOWN_GRACE_MS,
 }: {
   stateDirectory: string;
-  openRuntime: (project: ProjectRecord, databasePath: string) => Promise<TxtbxRuntime>;
+  openRuntime: (
+    project: ProjectRecord,
+    databasePath: string,
+    mainInbox: MainInboxPort,
+  ) => Promise<TxtbxRuntime>;
   openMainChat: (databasePath: string, projects: MainChatProjects) => Promise<TxtbxMainChatRuntime>;
   openAuth?: () => AuthService | Promise<AuthService>;
   host?: string;
@@ -95,6 +100,8 @@ export async function startDaemon({
   const registry = await openProjectRegistry(stateDirectory);
   const mainDatabase = join(registry.stateDirectory, "main.sqlite");
   let mainRuntime: Promise<TxtbxMainChatRuntime> | undefined;
+  let mainInboxAvailable = true;
+  const mainInboxOperations = new Set<Promise<unknown>>();
   const runtimes = new Map<string, Promise<TxtbxRuntime>>();
   const streams = new Set<ServerResponse>();
   let closing: Promise<void> | undefined;
@@ -167,6 +174,9 @@ export async function startDaemon({
   }
 
   async function closeRuntimes() {
+    // Only drain port operations, not project runs (which may need main).
+    mainInboxAvailable = false;
+    await Promise.allSettled(mainInboxOperations);
     let results;
     try {
       const runtime = await mainRuntime?.catch(() => undefined);
@@ -213,12 +223,17 @@ export async function startDaemon({
       async listWorks(projectId) {
         return (await runtimeFor(requireProject(projectId))).listWorks();
       },
-      async sendToProject(projectId, input, signal) {
+      async sendToProject(projectId, { relatedId, ...input }, signal) {
         signal?.throwIfAborted();
         // Opening the runtime is shared with other callers; only the write is cancellable.
         const runtime = await runtimeFor(requireProject(projectId));
         signal?.throwIfAborted();
-        return runtime.createInboxItem(input, { source: "main-tool", signal });
+        return runtime.createInboxItem(
+          input,
+          relatedId === undefined
+            ? { source: "main-tool", signal }
+            : { source: "main-answer", relatedId, signal },
+        );
       },
     }).catch((error: unknown) => {
       mainRuntime = undefined;
@@ -260,7 +275,40 @@ export async function startDaemon({
         `project root no longer resolves to the registered directory: ${project.root}`,
       );
     }
-    return openRuntime(project, registry.databasePath(project.id));
+    return openRuntime(project, registry.databasePath(project.id), mainInboxFor(project.id));
+  }
+
+  function mainInboxFor(projectId: string): MainInboxPort {
+    return {
+      send: (input, signal) =>
+        withMainInbox(async () => {
+          signal?.throwIfAborted();
+          const runtime = await mainRuntimeFor();
+          signal?.throwIfAborted();
+          return runtime.receiveFromProject(projectId, input, signal);
+        }),
+      hasResultNotice: (inboxItemId) =>
+        withMainInbox(async () => {
+          const runtime = await mainRuntimeFor();
+          return (await runtime.listInbox()).some(
+            (item) =>
+              item.type === "notice" &&
+              item.projectId === projectId &&
+              item.relatedId === inboxItemId,
+          );
+        }),
+    };
+  }
+
+  async function withMainInbox<T>(operation: () => Promise<T>): Promise<T> {
+    if (!mainInboxAvailable) {
+      throw new Error("Main inbox delivery is unavailable during daemon shutdown");
+    }
+    const pending = operation().finally(() => {
+      mainInboxOperations.delete(pending);
+    });
+    mainInboxOperations.add(pending);
+    return pending;
   }
 
   async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {

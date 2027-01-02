@@ -25,7 +25,14 @@ import type {
 } from "@txtbx/protocol";
 import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
 import { SurfaceArtifactsDoc, WorkDoc } from "./documents.ts";
-import { createInboxItem, listInboxItems, updateInboxItem } from "./inbox.ts";
+import {
+  createInboxItem,
+  listInboxItems,
+  readInboxItem,
+  readInboxReference,
+  updateInboxItem,
+} from "./inbox.ts";
+import type { MainInboxPort } from "./inbox.ts";
 import { createTaskRecord, listTaskRecords, readTask, updateTaskRecord } from "./tasks.ts";
 import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
@@ -34,6 +41,7 @@ import { listWorkRecords } from "./works.ts";
 export const SEND_PROPOSAL_TOOL = "send_proposal";
 export const LIST_INBOX_TOOL = "list_inbox";
 export const UPDATE_INBOX_ITEM_TOOL = "update_inbox_item";
+export const SEND_TO_MAIN_TOOL = "send_to_main";
 export const CREATE_TASK_TOOL = "create_task";
 export const UPDATE_TASK_TOOL = "update_task";
 export const LIST_TASKS_TOOL = "list_tasks";
@@ -47,16 +55,18 @@ export type OrchestratorExtensionOptions = {
   readonly workerModel: ModelRef;
   readonly policy: CapabilityPolicy;
   readonly workerProvider: PiDurableWorkerProvider;
+  readonly mainInbox?: MainInboxPort;
   readonly now?: () => Date;
 };
 
 export function createOrchestratorExtension(options: OrchestratorExtensionOptions): Extension {
   const now = options.now ?? (() => new Date());
+  const { mainInbox } = options;
 
   const listInbox = defineTool({
     name: LIST_INBOX_TOOL,
     description:
-      "List all items delivered to this project, including their IDs, types, statuses, and related item IDs. Read the current record before acting on a delivery notice.",
+      "List all items delivered to this project, including their IDs, obligations, current statuses, and related item IDs. Read the current record before acting on a delivery notice.",
     parameters: obj({}),
     structuredOutputSchema: unsafe<Array<InboxItem>>(),
     replay: "safe",
@@ -72,8 +82,13 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
 
   const updateInboxItemTool = defineTool({
     name: UPDATE_INBOX_ITEM_TOOL,
-    description:
-      "Change an inbox item's status. Only proposals can be accepted or declined; acceptance requires a linked task. Omit statusReason to clear a proposal's reason. Mark instructions and questions done after fulfilling and reporting them in the project conversation, and notices done after reading. Done is terminal. Title and body cannot be changed.",
+    description: [
+      "Change the status of an item in this project's inbox. Only proposals can be accepted or declined. Acceptance requires a linked task. Omit statusReason to clear a proposal's reason.",
+      mainInbox === undefined
+        ? "Fulfill and report instructions and questions in this conversation before marking them done."
+        : "Instructions and questions must be fulfilled and reported to main before marking them done.",
+      "Mark notices done after reading. Done is terminal. Title and body cannot be changed.",
+    ].join(" "),
     parameters: obj({
       inboxItemId: str(),
       status: oneOf(INBOX_ITEM_STATUSES),
@@ -84,13 +99,69 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     executionMode: "sequential",
     execute: async ({ inboxItemId, ...decision }, api, context) => {
       assertOrchestratorCapability("txtbx.inbox.update", options.policy);
+      const rootId = options.rootConversationId();
+      if (mainInbox !== undefined && decision.status === "done") {
+        const item = await api.commit((tx) => readInboxItem(tx, rootId, inboxItemId), context);
+        if (item.status === "done" && decision.statusReason === item.statusReason) {
+          return structuredToolResult(item);
+        }
+        // The notice is immutable. Check it outside the local transaction.
+        if (
+          item.status !== "done" &&
+          (item.type === "instruction" || item.type === "question") &&
+          !(await mainInbox.hasResultNotice(item.id))
+        ) {
+          throw new TxtbxValidationError([`inbox item ${item.id} needs a delivered result notice`]);
+        }
+      }
       const record = await api.commit(
-        (tx) => updateInboxItem(tx, options.rootConversationId(), inboxItemId, decision, now()),
+        (tx) => updateInboxItem(tx, rootId, inboxItemId, decision, now()),
         context,
       );
       return structuredToolResult(record);
     },
   });
+
+  const sendToMain =
+    mainInbox === undefined
+      ? []
+      : [
+          defineTool({
+            name: SEND_TO_MAIN_TOOL,
+            description:
+              "Deliver a question requiring a user decision, or a notice containing an answer, completion result, or decline reason, to main chat. Set relatedId to the project inbox item being answered or reported on. Sending does not change that item's status.",
+            parameters: obj({
+              type: oneOf(["question", "notice"] as const),
+              title: str(),
+              body: opt(str()),
+              relatedId: opt(str()),
+            }),
+            structuredOutputSchema: unsafe<InboxItem>(),
+            replay: "safe",
+            executionMode: "sequential",
+            execute: async ({ type, title, body, relatedId }, api, context) => {
+              assertOrchestratorCapability("txtbx.inbox.send_to_main", options.policy);
+              const item =
+                relatedId === undefined
+                  ? undefined
+                  : await api.commit(
+                      (tx) => readInboxReference(tx, options.rootConversationId(), relatedId),
+                      context,
+                    );
+              if (item?.type === "notice") {
+                throw new TxtbxValidationError(["Cannot reply to a project inbox notice"]);
+              }
+              return structuredToolResult(
+                await mainInbox.send(
+                  type === "notice" && (item?.type === "instruction" || item?.type === "question")
+                    ? { type, title, body, relatedId: item.id, result: true }
+                    : { type, title, body, relatedId, creationKey: String(api.taskId) },
+                  context.abortSignal,
+                ),
+              );
+            },
+          }),
+        ];
 
   const createTask = defineTool({
     name: CREATE_TASK_TOOL,
@@ -313,6 +384,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     tools: [
       listInbox,
       updateInboxItemTool,
+      ...sendToMain,
       createTask,
       updateTask,
       listTasks,
@@ -324,7 +396,10 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
       section(
         "txtbx-orchestrator",
         () =>
-          "The orchestrator handles project inbox obligations, manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself.",
+          "The orchestrator handles project inbox obligations, manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself." +
+          (mainInbox === undefined
+            ? ""
+            : " It can deliver questions and notices to main, but cannot browse or manage main's inbox."),
       ),
     ],
   });
@@ -370,7 +445,7 @@ export function createWorkerExtension(options: {
       section(
         "txtbx-worker",
         () =>
-          "This is an isolated txtbx worker conversation for one piece of delegated work. Finish with the JSON report requested in the work description.",
+          "This is an isolated txtbx worker conversation for one piece of delegated work. You may send out-of-scope proposals to this project, but cannot contact main chat or manage inbox statuses. Report blockers in the JSON work report.",
       ),
     ],
   });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Conversation, ConversationId, Tx } from "@earendil-works/pi-durable";
 import { TxtbxValidationError } from "@txtbx/core";
-import { InboxItemSchema } from "@txtbx/protocol";
+import { InboxItemIdSchema, InboxItemSchema } from "@txtbx/protocol";
 import type { CreateInboxItemRequest, InboxItem, InboxItemStatus } from "@txtbx/protocol";
 import { InboxCreationKeysDoc, LedgerDoc } from "./documents.ts";
 import { appendTimeline } from "./timeline.ts";
@@ -12,11 +12,29 @@ export class InboxCreationConflictError extends Error {
   }
 }
 
-export type MainInboxDelivery = Pick<InboxItem, "title" | "body" | "relatedId"> & {
-  readonly type: "question" | "notice";
-  /** Sender-local idempotency key; the recipient scopes it to the project. */
-  readonly creationKey: string;
-};
+export const INBOX_ITEM_CREATED_ENTRY = "txtbx.inbox-item-created";
+
+export type MainInboxDelivery = Pick<InboxItem, "title" | "body"> &
+  (
+    | {
+        readonly type: "question" | "notice";
+        readonly relatedId?: string | undefined;
+        /** Sender-local tool task ID; the recipient scopes it to the project. */
+        readonly creationKey: string;
+        readonly result?: never;
+      }
+    | { readonly type: "notice"; readonly relatedId: string; readonly result: true }
+  );
+
+export interface MainInboxPort {
+  send(input: MainInboxDelivery, signal: AbortSignal | undefined): Promise<InboxItem>;
+  hasResultNotice(inboxItemId: string): Promise<boolean>;
+}
+
+export type ProjectInboxCreationOptions = (
+  | { readonly source: "main-tool"; readonly relatedId?: never }
+  | { readonly source: "main-answer"; readonly relatedId: string }
+) & { readonly signal?: AbortSignal | undefined };
 
 type InboxDelivery =
   | {
@@ -24,6 +42,7 @@ type InboxDelivery =
       root: Conversation;
       input: Pick<CreateInboxItemRequest, "type" | "title" | "body">;
       creationKey?: string | undefined;
+      relatedId?: string | undefined;
     }
   | { kind: "main"; root: Conversation; projectId: string; input: MainInboxDelivery };
 
@@ -40,25 +59,31 @@ export async function createInboxItem(
     if (typeof delivery.projectId !== "string") {
       throw new TxtbxValidationError(["main inbox delivery requires a project ID"]);
     }
-    if (
-      typeof delivery.input.creationKey !== "string" ||
-      delivery.input.creationKey.trim() === ""
-    ) {
-      throw new TxtbxValidationError(["main inbox delivery requires a nonblank creation key"]);
+    if (delivery.input.result === true) {
+      if (delivery.input.type !== "notice" || delivery.input.relatedId === undefined) {
+        throw new TxtbxValidationError(["A project result must be a related notice"]);
+      }
+      creationKey = `project-result:${delivery.projectId}:${delivery.input.relatedId}`;
+    } else {
+      if (
+        typeof delivery.input.creationKey !== "string" ||
+        delivery.input.creationKey.trim() === ""
+      ) {
+        throw new TxtbxValidationError(["main inbox delivery requires a nonblank creation key"]);
+      }
+      creationKey = `project-tool:${delivery.projectId}:${delivery.input.creationKey}`;
     }
-    creationKey = `project-tool:${delivery.projectId}:${delivery.input.creationKey}`;
   } else {
     creationKey = delivery.creationKey;
   }
+  const relatedId = delivery.kind === "main" ? delivery.input.relatedId : delivery.relatedId;
   const parsed = InboxItemSchema.safeParse({
     id: `inbox-${randomUUID()}`,
     type,
     title: typeof title === "string" ? title.trim() : title,
     ...(body === undefined ? {} : { body }),
     ...(delivery.kind === "main" ? { projectId: delivery.projectId } : {}),
-    ...(delivery.kind === "main" && delivery.input.relatedId !== undefined
-      ? { relatedId: delivery.input.relatedId }
-      : {}),
+    ...(relatedId === undefined ? {} : { relatedId }),
     status: "open",
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -100,7 +125,7 @@ export async function createInboxItem(
       type: "input",
       whenBusy: "followUp",
       content: `New txtbx inbox item: ${record.id}. Use list_inbox to read it.`,
-      entry: { kind: "txtbx.inbox-item-created", data: { inboxItemId: record.id } },
+      entry: { kind: INBOX_ITEM_CREATED_ENTRY, data: { inboxItemId: record.id } },
     });
   }
   ledger.inbox[record.id] = record;
@@ -119,6 +144,13 @@ export async function listInboxItems(tx: Tx, conversationId: ConversationId) {
 export async function readInboxItem(tx: Tx, conversationId: ConversationId, id: string) {
   const { inbox } = await tx.doc(LedgerDoc, conversationId);
   return { ...requireInboxItem(inbox, id) };
+}
+
+export function readInboxReference(tx: Tx, conversationId: ConversationId, relatedId: string) {
+  if (!InboxItemIdSchema.safeParse(relatedId).success) {
+    throw new TxtbxValidationError(["Expected an inbox ID (inbox-<uuid>) for relatedId"]);
+  }
+  return readInboxItem(tx, conversationId, relatedId);
 }
 
 function requireInboxItem(inbox: Record<string, InboxItem>, id: string): InboxItem {

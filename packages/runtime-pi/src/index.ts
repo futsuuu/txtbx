@@ -11,6 +11,7 @@ export {
   LIST_WORKS_TOOL,
   PUBLISH_SURFACE_TOOL,
   SEND_PROPOSAL_TOOL,
+  SEND_TO_MAIN_TOOL,
   UPDATE_INBOX_ITEM_TOOL,
   UPDATE_TASK_TOOL,
   type OrchestratorExtensionOptions,
@@ -35,9 +36,15 @@ export {
   MARK_INBOX_ITEM_DONE_TOOL,
   SEND_TO_PROJECT_TOOL,
   type MainChatProjects,
+  type ProjectDelivery,
 } from "./main-chat.ts";
 export { ORCHESTRATOR_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "./prompts.ts";
-export { InboxCreationConflictError, type MainInboxDelivery } from "./inbox.ts";
+export {
+  InboxCreationConflictError,
+  type MainInboxDelivery,
+  type MainInboxPort,
+  type ProjectInboxCreationOptions,
+} from "./inbox.ts";
 export type { TimelineLog } from "./timeline.ts";
 export {
   PiDurableWorkerProvider,

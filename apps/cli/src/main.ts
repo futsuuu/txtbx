@@ -22,7 +22,7 @@ import {
   openNodeSqliteStorage,
   openTxtbxRuntime,
 } from "@txtbx/runtime-pi";
-import type { TxtbxConversationOptions, TxtbxRuntime } from "@txtbx/runtime-pi";
+import type { MainInboxPort, TxtbxConversationOptions, TxtbxRuntime } from "@txtbx/runtime-pi";
 import {
   capabilityResultToOpenUiToolResult,
   openUiRequestToInvocation,
@@ -198,8 +198,8 @@ async function openConfiguredDaemon(options: Options) {
         : await loadInstallationId(options.stateDirectory);
       return new AuthService(models, credentials, installationId);
     },
-    openRuntime: (project, databasePath) =>
-      openRuntime(options, models, project.root, databasePath),
+    openRuntime: (project, databasePath, mainInbox) =>
+      openRuntime(options, models, project.root, databasePath, mainInbox),
     async openMainChat(databasePath, projects) {
       return openMainChatRuntime(
         await conversationOptions(options, models, dirname(databasePath), databasePath),
@@ -367,6 +367,7 @@ async function openRuntime(
   models: Models,
   cwd: string,
   databasePath: string,
+  mainInbox?: MainInboxPort,
 ): Promise<TxtbxRuntime> {
   const policy: CapabilityPolicy = options.readOnly
     ? {
@@ -383,6 +384,7 @@ async function openRuntime(
       ? {}
       : { workerThinkingLevel: options.workerThinkingLevel }),
     policy,
+    ...(mainInbox === undefined ? {} : { mainInbox }),
     resume: options.command === "daemon" ? "on_run" : options.command === "run",
   });
 }

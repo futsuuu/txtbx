@@ -12,6 +12,7 @@ import {
   createMemoryStorage,
   DELEGATE_WORKER_TOOL,
   DEMO_MODEL,
+  LIST_INBOX_TOOL,
   LIST_WORKS_TOOL,
   openNodeSqliteStorage,
   openTxtbxRuntime,
@@ -477,6 +478,75 @@ it("resumes a placed completion notice even when the worker task is already term
   ]);
   expect(resultValue(messages, LIST_WORKS_TOOL)).toMatchObject([{ work: { id: workId }, report }]);
 });
+
+it.for(["queued", "placed"] as const)(
+  "resumes a %s inbox delivery notice on reopen without new input",
+  async (state, { onTestFinished }) => {
+    const path = await testDatabase(onTestFinished);
+    const options = {
+      cwd: process.cwd(),
+      orchestratorModel: DEMO_MODEL,
+      resume: "on_run" as const,
+    };
+    const original = await openTxtbxRuntime({
+      ...options,
+      storage: await openNodeSqliteStorage(path),
+      models: scriptedModels(() => fauxAssistantMessage("interrupted turn ".repeat(4000)), 300),
+    });
+    const input = { type: "notice", title: "Restart me", creationKey: "restart" } as const;
+    let pendingTurn: Promise<unknown> | undefined;
+    let item;
+    try {
+      if (state === "queued") {
+        pendingTurn = original.run("Hold the active turn").catch(() => undefined);
+        await expect.poll(() => original.runState()).toEqual({ active: true, queued: 0 });
+      }
+      item = await original.createInboxItem(input);
+      await expect
+        .poll(() => original.timeline.currentPartial())
+        .toMatchObject({
+          text: expect.stringMatching(/^interrupted turn/),
+        });
+      expect(await original.runState()).toEqual({
+        active: true,
+        queued: state === "queued" ? 1 : 0,
+      });
+    } finally {
+      await original.close();
+      await pendingTurn;
+    }
+
+    const notice = `New txtbx inbox item: ${item.id}. Use list_inbox to read it.`;
+    const reopened = await openTxtbxRuntime({
+      ...options,
+      storage: await openNodeSqliteStorage(path),
+      models: scriptedModels(({ messages }) => {
+        const last = messages.at(-1);
+        if (last?.role === "user" && last.content === notice) {
+          return call(LIST_INBOX_TOOL);
+        }
+        return fauxAssistantMessage(
+          last?.role === "toolResult" ? "Read the inbox" : "Resumed user turn",
+        );
+      }),
+    });
+    onTestFinished(() => reopened.close());
+    await expect
+      .poll(async () => (await reopened.root.context(context)).messages.at(-1))
+      .toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "Read the inbox" }],
+      });
+    const { messages } = await reopened.root.context(context);
+    expect(
+      messages.filter(({ role, content }) => role === "user" && content === notice),
+    ).toHaveLength(1);
+    expect(resultValue(messages, LIST_INBOX_TOOL)).toEqual([item]);
+    expect(
+      (await reopened.timeline.page())?.events.filter(({ item }) => item.type === "inbox.item"),
+    ).toHaveLength(1);
+  },
+);
 
 function scriptedModels(response: FauxResponseFactory, tokensPerSecond?: number) {
   const faux = fauxProvider({

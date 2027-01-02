@@ -107,18 +107,18 @@ export type InboxItemStatus = z.infer<typeof InboxItemStatusSchema>;
 
 const inboxIdPrefix = "inbox-";
 const uuid = z.uuid();
-const inboxId = z
+export const InboxItemIdSchema = z
   .string()
   .refine(
     (id) => id.startsWith(inboxIdPrefix) && uuid.safeParse(id.slice(inboxIdPrefix.length)).success,
     "Expected an inbox ID (inbox-<uuid>)",
   );
 export const InboxItemSchema = readonlyObject({
-  id: inboxId,
+  id: InboxItemIdSchema,
   type: InboxItemTypeSchema,
   title: nonblank,
   body: z.string().optional(),
-  relatedId: inboxId.optional(),
+  relatedId: InboxItemIdSchema.optional(),
   projectId: uuid.optional(),
   status: InboxItemStatusSchema,
   statusReason: z.string().optional(),
