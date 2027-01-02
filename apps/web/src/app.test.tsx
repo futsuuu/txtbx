@@ -129,12 +129,12 @@ test("lists inbox items from the ledger, submits a proposal, and upserts live tr
     createdAt: day,
     updatedAt: day,
   };
-  const created: InboxItem = {
+  const created = {
     ...stored,
     id: "inbox-06ab83c8-f000-4646-855b-4cdf4189b904",
     title: "New proposal",
-    body: "Missing <button>\nPlease restore it.",
-  };
+    body: "  Missing <button>\nPlease restore it.  ",
+  } satisfies InboxItem;
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json(created, { status: 201 }));
@@ -157,7 +157,7 @@ test("lists inbox items from the ledger, submits a proposal, and upserts live tr
   expect(section.querySelector("li")?.textContent).toBe("Stored proposal — proposal/open");
   expect(button(section, "Send to inbox").disabled).toBe(true);
   enterValue(title, "  New proposal  ");
-  enterValue(body, `  ${created.body}  `);
+  enterValue(body, created.body);
   button(section, "Send to inbox").click();
   await vi.waitFor(() => expect(title.value).toBe(""));
   expect(body.value).toBe("");

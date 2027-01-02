@@ -5,7 +5,7 @@ import { button, enterValue, mount } from "../tests/dom.ts";
 import { projectPath } from "../tests/projects.ts";
 import { InboxPanel } from "./inbox-panel.tsx";
 
-test("reuses the creation key only when retrying the same type, title, and body", async ({
+test("preserves body whitespace and reuses the key only for the same submission", async ({
   onTestFinished,
 }) => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error("Connection lost"));
@@ -60,42 +60,67 @@ test("reuses the creation key only when retrying the same type, title, and body"
   expect(fetch.mock.calls[1]).toEqual(fetch.mock.calls[0]);
   await waitForFailure();
 
-  enterValue(body, "New context");
+  enterValue(body, "  \t ");
   submit();
   const withBody = submission(2);
   expect(withBody).toEqual({
     ...first,
-    body: "New context",
+    body: "  \t ",
     creationKey: expect.any(String),
   });
   expect(withBody.creationKey).not.toBe(first.creationKey);
   await waitForFailure();
 
+  enterValue(body, "  New\ncontext  ");
+  submit();
+  const padded = submission(3);
+  expect(padded).toEqual({
+    ...withBody,
+    body: "  New\ncontext  ",
+    creationKey: expect.any(String),
+  });
+  expect(padded.creationKey).not.toBe(withBody.creationKey);
+  await waitForFailure();
+
+  enterValue(body, "  New\ncontext\t");
+  submit();
+  const changedBody = submission(4);
+  expect(changedBody).toEqual({
+    ...padded,
+    body: "  New\ncontext\t",
+    creationKey: expect.any(String),
+  });
+  expect(changedBody.creationKey).not.toBe(padded.creationKey);
+  await waitForFailure();
+
   enterValue(title, "Changed title");
   submit();
-  const renamed = submission(3);
-  expect(renamed).toEqual({ ...withBody, title: "Changed title", creationKey: expect.any(String) });
-  expect(renamed.creationKey).not.toBe(withBody.creationKey);
+  const renamed = submission(5);
+  expect(renamed).toEqual({
+    ...changedBody,
+    title: "Changed title",
+    creationKey: expect.any(String),
+  });
+  expect(renamed.creationKey).not.toBe(changedBody.creationKey);
   await waitForFailure();
 
   type.value = "question";
   type.dispatchEvent(new Event("change", { bubbles: true }));
   flush();
   submit();
-  const retyped = submission(4);
+  const retyped = submission(6);
   expect(retyped).toEqual({ ...renamed, type: "question", creationKey: expect.any(String) });
   expect(retyped.creationKey).not.toBe(renamed.creationKey);
   await waitForFailure();
 
   enterValue(title, "  Changed title  ");
-  enterValue(body, "  New context  ");
   fetch.mockResolvedValueOnce(
     Response.json(
       {
         id: "inbox-06ab83c8-f000-4646-855b-4cdf4189b903",
         type: "question",
         title: "Changed title",
-        body: "New context",
+        body: retyped.body,
         status: "open",
         createdAt: "2027-01-01T00:00:00.000Z",
         updatedAt: "2027-01-01T00:00:00.000Z",
@@ -104,7 +129,7 @@ test("reuses the creation key only when retrying the same type, title, and body"
     ),
   );
   submit();
-  expect(submission(5)).toEqual(retyped);
+  expect(submission(7)).toEqual(retyped);
   expect(type.disabled).toBe(true);
   expect(title.readOnly).toBe(true);
   expect(body.readOnly).toBe(true);

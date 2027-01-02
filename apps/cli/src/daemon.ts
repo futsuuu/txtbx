@@ -174,7 +174,8 @@ export async function startDaemon({
   }
 
   async function closeRuntimes() {
-    // Only drain port operations, not project runs (which may need main).
+    // Drain only admitted inbox operations, which do not wait for model turns.
+    // Late sends wait for their project runtime to stop and are not part of this drain.
     mainInboxAvailable = false;
     await Promise.allSettled(mainInboxOperations);
     let results;
@@ -283,22 +284,27 @@ export async function startDaemon({
           const runtime = await mainRuntimeFor();
           signal?.throwIfAborted();
           return runtime.receiveFromProject(projectId, input, signal);
-        }),
+        }, signal),
       hasResultNotice: (inboxItemId) =>
         withMainInbox(async () => {
           const runtime = await mainRuntimeFor();
-          return (await runtime.listInbox()).some(
-            (item) =>
-              item.type === "notice" &&
-              item.projectId === projectId &&
-              item.relatedId === inboxItemId,
-          );
+          return runtime.hasProjectResultNotice(projectId, inboxItemId);
         }),
     };
   }
 
-  async function withMainInbox<T>(operation: () => Promise<T>): Promise<T> {
+  async function withMainInbox<T>(
+    operation: () => Promise<T>,
+    senderSignal?: AbortSignal,
+  ): Promise<T> {
     if (!mainInboxAvailable) {
+      if (senderSignal !== undefined) {
+        // Pi seals the sender's harness before cancelling its tool invocation on close.
+        // Wait for that cancellation rather than letting the tool commit a terminal error.
+        senderSignal.throwIfAborted();
+        await once(senderSignal, "abort");
+        senderSignal.throwIfAborted();
+      }
       throw new Error("Main inbox delivery is unavailable during daemon shutdown");
     }
     const pending = operation().finally(() => {

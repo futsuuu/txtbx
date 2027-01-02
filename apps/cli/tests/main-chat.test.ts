@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setImmediate } from "node:timers/promises";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -961,6 +962,13 @@ it.for(["instruction", "question"] as const)(
       relatedId: item.id,
       result: true,
     });
+    // A matching notice alone is not evidence: this delivery used a tool key, not a result key.
+    const interim = await getMain().receiveFromProject(target.id, {
+      type: "notice",
+      title: "Verification started",
+      relatedId: item.id,
+      creationKey: "interim-report",
+    });
     const closeItem = () => call("update_inbox_item", { inboxItemId: item.id, status: "done" });
     const report = {
       type: "notice",
@@ -1007,8 +1015,9 @@ it.for(["instruction", "question"] as const)(
       (await runtime.timeline.page())?.events.filter(({ item }) => item.type === "inbox.item"),
     ).toHaveLength(2);
     expect(await getMain().runState()).toEqual({ active: false, queued: 0 });
-    const [unrelated, clarification, result] = await getMain().listInbox();
+    const [unrelated, nonResult, clarification, result] = await getMain().listInbox();
     expect(unrelated).toEqual(otherReport);
+    expect(nonResult).toEqual(interim);
     expect(clarification).toMatchObject({ type: "question", relatedId: item.id });
     expect(result).toMatchObject({ ...report, status: "open", projectId: target.id });
     main.setResponses([
@@ -1016,6 +1025,7 @@ it.for(["instruction", "question"] as const)(
       (transcript) => {
         expect(JSON.parse(resultText(transcript, "list_inbox"))).toEqual([
           unrelated,
+          nonResult,
           clarification,
           result,
         ]);
@@ -1325,7 +1335,7 @@ it("delivers in both directions while both chats have active turns", async ({ on
   ]);
 });
 
-it("drains an in-flight project send and rejects port operations during and after shutdown", async ({
+it("drains an admitted project send and rejects new unsignalled inbox operations during shutdown", async ({
   onTestFinished,
 }) => {
   const { directory, start } = await mainChatFixture(onTestFinished);
@@ -1374,6 +1384,84 @@ it("drains an in-flight project send and rejects port operations during and afte
   await expect(port.hasResultNotice("unused")).rejects.toThrow(unavailable);
   expect(delivery).toHaveBeenCalledOnce();
   expect(await main.harness.closed).toEqual({ kind: "closed" });
+});
+
+it("replays a project send that reaches the gate during daemon shutdown", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const atSend = latch();
+  const mainClosing = latch();
+  const sendReachedGate = latch();
+  const releaseMain = latch();
+  let sendSettled = false;
+  const original = await start({
+    configureMainInbox(port) {
+      const send = port.send;
+      vi.spyOn(port, "send").mockImplementationOnce(async (...args) => {
+        atSend.resolve();
+        await mainClosing.promise;
+        try {
+          const pending = send(...args);
+          sendReachedGate.resolve();
+          return await pending;
+        } finally {
+          sendSettled = true;
+        }
+      });
+    },
+  });
+  onTestFinished(releaseMain.resolve);
+  const target = await createTestProject(original.daemon.url, directory, "Target");
+  await getJson(`${original.daemon.url}/main/snapshot`);
+  const main = original.getMain();
+  const closeMain = main.close.bind(main);
+  vi.spyOn(main, "close").mockImplementationOnce(async () => {
+    mainClosing.resolve();
+    await releaseMain.promise;
+    await closeMain();
+  });
+  const report = { type: "notice", title: "Report for main" };
+  original.project.setResponses([call("send_to_main", report)]);
+  // An inbox delivery starts a background turn that the project resumes on startup.
+  const input = await post(`${target.url}/inbox`, { type: "instruction", title: "Report back" });
+  expect(input.status).toBe(201);
+  await input.json();
+  await atSend.promise;
+
+  const closing = original.daemon.close();
+  try {
+    await sendReachedGate.promise;
+    await setImmediate();
+    expect(sendSettled).toBe(false);
+    expect(await main.listInbox()).toEqual([]);
+  } finally {
+    releaseMain.resolve();
+    await closing;
+  }
+  expect(sendSettled).toBe(true);
+  expect(await original.getRuntime(target.id).harness.closed).toEqual({ kind: "closed" });
+
+  const replayed = latch();
+  const restarted = await start({
+    beforeListen(_main, project) {
+      project.setResponses([
+        (transcript) => {
+          expect(inboxResult(transcript, "send_to_main")).toMatchObject({
+            ...report,
+            projectId: target.id,
+          });
+          replayed.resolve();
+          return fauxAssistantMessage("Delivered after restart");
+        },
+      ]);
+    },
+  });
+  await replayed.promise;
+  await restarted.getRuntime(target.id).waitForIdle();
+  expect(await restarted.getMain().listInbox()).toMatchObject([
+    { ...report, projectId: target.id },
+  ]);
 });
 
 function inboxResult(transcript: { messages: ReadonlyArray<Message> }, tool: string) {

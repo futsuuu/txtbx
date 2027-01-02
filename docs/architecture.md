@@ -73,8 +73,10 @@ also its cwd. The daemon opens it on first use if it is new and reopens an
 existing database at startup so queued turns can resume without an HTTP
 request. Shutdown closes its streams with the project streams and closes
 its runtime before the projects its tools might still open. Before closing
-main, the daemon stops accepting project-to-main operations and drains those
-already in flight.
+main, the daemon drains already admitted project-to-main inbox operations.
+Later sends wait for the sending tool's shutdown signal outside that drain.
+Project shutdown interrupts those tools before they can record a terminal error,
+so Pi can replay their pending sends after restart.
 
 Main-chat tools use the same registry as `GET /projects` and `POST /projects`.
 Registration checks the canonical root for duplicates and is not replayed
@@ -178,9 +180,11 @@ and final notices for project instructions or questions instead key off the
 item being answered or reported on.
 
 When closing an item requires an answer or result in the opposite inbox, the
-recipient record must commit first. The source owner checks for that immutable
-record before updating its own status, without holding a transaction across
-databases. If the send fails, leave the source obligation open. If the status
+recipient record must commit first. The source owner checks delivery evidence
+before updating its own status, without holding a transaction across databases.
+For final project notices, it checks the result creation key in main rather than
+matching a related notice. Send a related question or an unlinked notice for
+interim updates. If the send fails, leave the source obligation open. If the status
 update is interrupted after delivery, the recipient item remains committed;
 a retry can reuse it rather than sending again.
 

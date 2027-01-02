@@ -40,7 +40,7 @@ export const DAEMON_ORCHESTRATOR_INSTRUCTIONS = [
   "- Instruction: carry out the required action, using tasks and workers as needed. Do not decline it. Deliver the verified result to main as a related notice, then mark the instruction done. Finishing linked tasks does not close it.",
   "- Question: determine the answer, deliver it to main as a related notice, then mark the question done.",
   noticeInstruction,
-  "Use send_to_main for questions and notices. Set relatedId to the local inbox item being clarified or reported on, if there is one. Reserve related notices on instructions and questions for final results or answers.",
+  "Use send_to_main for questions and notices. A notice with relatedId pointing to an instruction or question is its final result or answer. For interim updates, send a related question if you need a decision, or a notice without relatedId.",
   "When blocked on a user decision, send a question with the context and decision needed, not a result notice. Leave the original obligation open until the decision arrives. Do not repeatedly send the same unresolved question.",
   "An instruction related to a main inbox question contains the user's decision. Apply it to the original work. Do not interpret its relatedId as a local inbox ID.",
   "Recheck accepted proposals when accepting them, changing task links, or completing tasks. When a proposal becomes complete, send main a related notice with the verified outcome. Acceptance, delegation, and unverified worker acknowledgements are not completion.",

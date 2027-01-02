@@ -28,6 +28,7 @@ export type MainInboxDelivery = Pick<InboxItem, "title" | "body"> &
   );
 
 export interface MainInboxPort {
+  /** The sending tool's invocation signal is cancelled when its runtime closes. */
   send(input: MainInboxDelivery, signal: AbortSignal | undefined): Promise<InboxItem>;
   hasResultNotice(inboxItemId: string): Promise<boolean>;
 }
@@ -47,6 +48,10 @@ type InboxDelivery =
     }
   | { kind: "main"; root: Conversation; projectId: string; input: MainInboxDelivery };
 
+export function projectResultCreationKey(projectId: string, inboxItemId: string): string {
+  return `project-result:${projectId}:${inboxItemId}`;
+}
+
 export async function createInboxItem(
   tx: Tx,
   delivery: InboxDelivery,
@@ -64,7 +69,7 @@ export async function createInboxItem(
       if (delivery.input.type !== "notice" || delivery.input.relatedId === undefined) {
         throw new TxtbxValidationError(["A project result must be a related notice"]);
       }
-      creationKey = `project-result:${delivery.projectId}:${delivery.input.relatedId}`;
+      creationKey = projectResultCreationKey(delivery.projectId, delivery.input.relatedId);
     } else {
       if (
         typeof delivery.input.creationKey !== "string" ||

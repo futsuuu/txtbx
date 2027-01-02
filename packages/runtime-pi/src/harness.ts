@@ -56,7 +56,13 @@ import type {
   TxtbxRunResult,
   WorkerTimelineItem,
 } from "@txtbx/protocol";
-import { AbortProjectionDoc, LedgerDoc, RunRequestsDoc, SurfaceArtifactsDoc } from "./documents.ts";
+import {
+  AbortProjectionDoc,
+  InboxCreationKeysDoc,
+  LedgerDoc,
+  RunRequestsDoc,
+  SurfaceArtifactsDoc,
+} from "./documents.ts";
 import {
   createCapabilityGuardExtension,
   createOrchestratorExtension,
@@ -69,7 +75,12 @@ import {
   MAIN_CHAT_INSTRUCTIONS,
   ORCHESTRATOR_INSTRUCTIONS,
 } from "./prompts.ts";
-import { createInboxItem, INBOX_ITEM_CREATED_ENTRY, listInboxItems } from "./inbox.ts";
+import {
+  createInboxItem,
+  INBOX_ITEM_CREATED_ENTRY,
+  listInboxItems,
+  projectResultCreationKey,
+} from "./inbox.ts";
 import type { MainInboxDelivery, MainInboxPort, ProjectInboxCreationOptions } from "./inbox.ts";
 import { listTaskRecords } from "./tasks.ts";
 import {
@@ -160,6 +171,7 @@ export interface TxtbxMainChatRuntime extends TxtbxConversation {
     input: MainInboxDelivery,
     signal?: AbortSignal,
   ): Promise<InboxItem>;
+  hasProjectResultNotice(projectId: string, inboxItemId: string): Promise<boolean>;
 }
 
 type ProjectOperations = {
@@ -193,8 +205,8 @@ export async function openMainChatRuntime(
   options: TxtbxConversationOptions & { readonly now?: () => Date },
   projects: MainChatProjects,
 ): Promise<TxtbxMainChatRuntime> {
-  const { conversation, receiveFromProject } = await openRuntime(options, projects);
-  return { ...conversation, receiveFromProject };
+  const { conversation, main } = await openRuntime(options, projects);
+  return { ...conversation, ...main };
 }
 
 async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: MainChatProjects) {
@@ -842,23 +854,28 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
       }, context);
     },
   };
-  const receiveFromProject: TxtbxMainChatRuntime["receiveFromProject"] = async (
-    projectId,
-    input,
-    signal,
-  ) => {
-    signal?.throwIfAborted();
-    return root.commit(
-      async (tx) => {
-        const record = await createInboxItem(tx, { kind: "main", root, projectId, input }, now());
-        signal?.throwIfAborted();
-        return record;
-      },
-      signal === undefined ? context : withAbortSignal(signal, context),
-    );
+  const main: Pick<TxtbxMainChatRuntime, "receiveFromProject" | "hasProjectResultNotice"> = {
+    async receiveFromProject(projectId, input, signal) {
+      signal?.throwIfAborted();
+      return root.commit(
+        async (tx) => {
+          const record = await createInboxItem(tx, { kind: "main", root, projectId, input }, now());
+          signal?.throwIfAborted();
+          return record;
+        },
+        signal === undefined ? context : withAbortSignal(signal, context),
+      );
+    },
+
+    async hasProjectResultNotice(projectId, inboxItemId) {
+      const keys = await harness.snapshot(InboxCreationKeysDoc, root.id, context);
+      return (
+        keys !== undefined && Object.hasOwn(keys, projectResultCreationKey(projectId, inboxItemId))
+      );
+    },
   };
 
-  return { conversation, project, receiveFromProject };
+  return { conversation, project, main };
 }
 
 function isBackgroundNotice(kind: string | undefined): boolean {

@@ -61,7 +61,7 @@ export function InboxPanel(props: {
     }
     const submittedType = type();
     const submittedTitle = title().trim();
-    const submittedBody = body().trim() || undefined;
+    const submittedBody = body() || undefined;
     const submission: CreateInboxItemRequest =
       retry?.type === submittedType &&
       retry.title === submittedTitle &&

@@ -129,7 +129,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
           defineTool({
             name: SEND_TO_MAIN_TOOL,
             description:
-              "Deliver a question requiring a user decision, or a notice containing an answer, final result, or decline reason, to the main inbox. Set relatedId to the project inbox item being clarified or reported on, if any. Do not reply to notices. Sending does not change the referenced item's status.",
+              "Deliver a question or notice to the main inbox. Use relatedId to link back to a project inbox item. A notice linked to an instruction or question is its final result or answer. For interim updates, send a related question if a user decision is needed, or an unlinked notice. Do not reply to notices. Sending does not change the referenced item's status.",
             parameters: obj({
               type: oneOf(["question", "notice"] as const),
               title: str(),
