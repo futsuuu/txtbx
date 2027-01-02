@@ -154,12 +154,6 @@ describe("txtbx daemon", () => {
       400,
       /relatedId is not allowed/,
     );
-    await expectHttpError(fetch(`${projectUrl}/requests`), 404, /unknown endpoint/);
-    await expectHttpError(
-      post(projectUrl, "/requests", { type: "proposal", title: "Old route" }),
-      404,
-      /unknown endpoint/,
-    );
     await expectHttpError(
       post(projectUrl, "/inbox", { type: "proposal", title: "Invalid key", creationKey: 42 }),
       400,
@@ -1480,16 +1474,16 @@ describe("txtbx daemon", () => {
               toolCalls: [
                 expect.objectContaining({
                   callId: expect.any(String),
-                  name: "read",
-                  arguments: { path: "README.md" },
+                  name: "bash",
+                  arguments: { command: String.raw`printf '%s\n' 'txtbx smoke probe'` },
                 }),
               ],
             }),
             eventWithItem({
               type: "worker.tool.result",
               callId: expect.any(String),
-              name: "read",
-              text: expect.any(String),
+              name: "bash",
+              text: expect.stringContaining("txtbx smoke probe"),
             }),
             workerAnswer.data,
           ],

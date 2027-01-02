@@ -66,7 +66,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const listInbox = defineTool({
     name: LIST_INBOX_TOOL,
     description:
-      "List all items delivered to this project, including their IDs, obligations, current statuses, and related item IDs. Read the current record before acting on a delivery notice.",
+      "List all items in this project's inbox, including their IDs, types, current statuses, and related item IDs. Read the current record before acting on an inbox delivery notice.",
     parameters: obj({}),
     structuredOutputSchema: unsafe<Array<InboxItem>>(),
     replay: "safe",
@@ -83,10 +83,10 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const updateInboxItemTool = defineTool({
     name: UPDATE_INBOX_ITEM_TOOL,
     description: [
-      "Change the status of an item in this project's inbox. Only proposals can be accepted or declined. Acceptance requires a linked task. Omit statusReason to clear a proposal's reason.",
+      "Change the status of an item in this project's inbox. Proposals can be open, accepted, or declined; acceptance requires a linked task. Only proposals can have a statusReason. Give one when declining; omitting it clears the reason.",
       mainInbox === undefined
-        ? "Fulfill and report instructions and questions in this conversation before marking them done."
-        : "Instructions and questions must be fulfilled and reported to main before marking them done.",
+        ? "Report the result of an instruction or the answer to a question in this conversation before marking it done."
+        : "Deliver a related notice to main containing the instruction's final result or the question's answer before marking it done.",
       "Mark notices done after reading. Done is terminal. Title and body cannot be changed.",
     ].join(" "),
     parameters: obj({
@@ -129,7 +129,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
           defineTool({
             name: SEND_TO_MAIN_TOOL,
             description:
-              "Deliver a question requiring a user decision, or a notice containing an answer, completion result, or decline reason, to main chat. Set relatedId to the project inbox item being answered or reported on. Sending does not change that item's status.",
+              "Deliver a question requiring a user decision, or a notice containing an answer, final result, or decline reason, to the main inbox. Set relatedId to the project inbox item being clarified or reported on, if any. Do not reply to notices. Sending does not change the referenced item's status.",
             parameters: obj({
               type: oneOf(["question", "notice"] as const),
               title: str(),
@@ -445,7 +445,7 @@ export function createWorkerExtension(options: {
       section(
         "txtbx-worker",
         () =>
-          "This is an isolated txtbx worker conversation for one piece of delegated work. You may send out-of-scope proposals to this project, but cannot contact main chat or manage inbox statuses. Report blockers in the JSON work report.",
+          "This is an isolated txtbx worker conversation for one piece of delegated work. Use send_proposal for out-of-scope findings, not to expand the assignment. You cannot contact main chat or list or update inbox items. Report blockers in the JSON worker report.",
       ),
     ],
   });

@@ -58,30 +58,15 @@ Runtime paths below are relative to `/projects/<projectId>`.
   reads as well. Origin-less CLI calls still work.
   Project registration, `/run`, `/invoke`, and `/inbox` writes require
   `Content-Type: application/json`.
-- Inbox item creation commits the record, timeline item, creation key (if
-  any), and an ID-only orchestrator notice together. The notice starts an idle
-  orchestrator or queues as a follow-up, without waiting for the model. The
-  inbox item row stands in for the notice in the UI. An abort can withdraw a
-  notice without deleting the item. Retrying creation with the same key does
-  not requeue a withdrawn notice.
 
 ## Main chat
 
-The main chat is the cross-project entry point. It can list and register
-projects, read a project's inbox with `list_project_inbox`, and deliver
-inbox items to it with `send_to_project`. To answer progress questions, it can
-read task and work records with `list_tasks` and `list_works`, each targeting a
-registered `projectId` without changing its ledger or submitting prompts. Main
-chat cannot mutate tasks, delegate, run file or shell operations, or publish
-surfaces. The target project's orchestrator receives the normal ID-only notice
-for deliveries and owns any execution.
-
-Registered project orchestrators use `send_to_main` to deliver questions and
-notices. Delivery records the originating project ID and publishes a timeline
-upsert without starting or queuing a Pi run. Main processes them on its next
-user-driven turn. It reads them with `list_inbox` and uses
-`mark_inbox_item_done` after processing a notice or delivering a related
-instruction to the originating project to answer a question.
+Main chat is the cross-project entry point. It can list and register projects
+and route work or questions through [inbox delivery](#inboxes), not direct
+project prompts. Overviews and progress are based on `list_projects`, the main
+and project inbox lists, and `list_tasks`. The project reads target a registered
+`projectId`. Main chat has no access to Work records or worker reports and
+cannot mutate tasks, delegate, run file or shell operations, or publish surfaces.
 
 The conversation uses `main.sqlite` in the daemon state directory, which is
 also its cwd. The daemon opens it on first use if it is new and reopens an
@@ -95,52 +80,131 @@ Main-chat tools use the same registry as `GET /projects` and `POST /projects`.
 Registration checks the canonical root for duplicates and is not replayed
 automatically if interrupted: the model can check the registry before
 retrying. Tools that take a project ID open the target runtime just as the
-project API does, which can resume that project's background activity. An
-ordinary inbox item sent by an agent uses its durable tool task ID in the
-recipient database (scoped by originating project for deliveries to main).
-Answer instructions and final result notices instead use the item being
-answered as their key. Identical retries return the current recipient item
-without an extra timeline upsert or wake-up; different content conflicts.
-Delivery and closing the original item are separate commits.
+project API does, which can resume that project's background activity.
 
-`GET /main/snapshot`, `GET /main/inbox`, `POST /main/run`, `POST /main/abort`,
-and `GET /main/events` use the project conversation payloads, write protections,
-and SSE cursor rules. The main ledger in `main.sqlite` stores its inbox;
-main has no tasks, works, approvals, or surfaces. `workerModel` in
-`/main/snapshot` is a compatibility field;
-main chat has no worker provider. Aborting main chat prevents a pending
-handoff or registration from committing, but does not undo one that has
-already committed or cancel project work. There are no project-only routes
-or separate timeline paging endpoint under `/main`.
+`GET /main/snapshot`, `POST /main/run`, `POST /main/abort`, and
+`GET /main/events` use the project conversation payloads, write protections,
+and SSE cursor rules. See the [README API reference](../README.md#daemon-api)
+for inbox routes. Main has no tasks, works, approvals, surfaces, or worker
+provider; `workerModel` in `/main/snapshot` is a compatibility field. Aborting
+main can prevent a pending registration or handoff, but cannot undo a commit
+or cancel project work. There are no project-only routes or separate timeline
+paging endpoint under `/main`.
 
 `txtbx main --daemon-url <url> <prompt>` submits a prompt without selecting
 a project. It also accepts `TXTBX_DAEMON_URL`, `--json`, and `--request-id`.
-`txtbx main-inbox --daemon-url <url> [--json]` reads the same inbox shown above
-the main-chat timeline. There is no local main-chat mode.
+There is no local main-chat mode.
+
+## Inboxes
+
+### Records and ownership
+
+Each recipient stores its own `InboxItem` records in its root ledger, in the
+project database or `main.sqlite`. Items have a recipient-generated
+`inbox-<uuid>` ID, a `type`, a trimmed nonblank `title`, and an optional `body`
+preserved as supplied. A `relatedId` can point to an item in the opposite
+inbox. Only main items carry a daemon-set `projectId`: it identifies the
+originating project for routing replies, not a sender identity. These fields
+are immutable. Items start `open` with equal `createdAt` and `updatedAt`
+timestamps. `updatedAt` changes only when `status` or `statusReason` changes;
+an identical status update adds no timeline event.
+
+The project orchestrator can list and update its own inbox and, in daemon mode,
+send `question` and `notice` items with `send_to_main`. Workers can only send
+proposals to their own project with `send_proposal`, independently of their
+coding grants. Main uses `list_inbox` and `mark_inbox_item_done` on its own inbox,
+`list_project_inbox` to read a project's inbox, and `send_to_project` to deliver
+any of the four item types. Delivery does not give the sender status control
+in the recipient's inbox.
+
+### Status and task links
+
+| Type          | Status and completion                                                                                                                                                                                           |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `proposal`    | Can move between `open`, `accepted`, and `declined`. Only proposals can carry a `statusReason`; the orchestrator records a reason when declining.                                                               |
+| `instruction` | Required action. The project can mark it `done` once the result is delivered to main as a related notice.                                                                                                       |
+| `question`    | Mark `done` after delivering the answer. If the question is in a project inbox, send a related answer notice to main. If it is in the main inbox, send a related answer instruction to the originating project. |
+| `notice`      | Mark `done` after reading and processing it. Do not send a reply.                                                                                                                                               |
+
+`done` is terminal. A blocked instruction or unanswered question stays open.
+Without a main inbox, a standalone orchestrator reports results and answers
+in its own conversation before marking items done.
+
+Tasks store `inboxItemIds` links to proposals and instructions in the same
+project; the inbox stores no reverse links. Supplying `inboxItemIds` to
+`update_task` replaces all links; omitting it preserves them. A proposal needs
+at least one linked task to be accepted and must keep at least one while
+accepted. Reopening or declining it leaves existing links intact. Completion
+is derived: the proposal must be accepted and all linked tasks must be `done`.
+Adding an unfinished task makes it incomplete again. Completing tasks does
+not close an instruction.
+
+The orchestrator sends proposal decline and completion notices explicitly;
+there is no automatic report. It should check for completion when accepting a
+proposal, changing task links, or finishing tasks, and report only verified
+outcomes. See [Inbox limitations](#inbox-limitations).
+
+### Replies
+
+`relatedId` points from the new item to the item in the sender's own inbox
+being clarified, answered, or reported on. A main question or notice can point
+to a project proposal, instruction, or question. The only link in the other
+direction is a project instruction answering a main question for that same
+project. The sender validates the reference when delivering; public project
+creation and the worker tool cannot create these links.
+
+For example, a project receives proposal `P1`, “Replace the export format.”
+Its orchestrator sends main question `M1`, “Must old exports remain valid?”,
+with `relatedId = P1`. After the user answers, main sends the originating
+project instruction `P2`, “Preserve support for old exports,” with enough
+context to act and `relatedId = M1`. Main can now mark `M1` done. The project
+applies the decision, reports the result in a main notice with `relatedId = P2`,
+and then marks `P2` done. `P1` keeps its own proposal lifecycle.
+
+### Delivery and reliability
+
+Creation commits the recipient's record, timeline upsert, and optional creation
+key together. In a project the same transaction admits an ID-only Pi input:
+it wakes an idle orchestrator or queues a follow-up without waiting for the
+model. In main delivery is passive: no Pi input is submitted. The inbox row
+stands in for the project delivery notice in the UI. The txtbx inbox ledger
+is separate from Pi Durable's submission queue.
+
+An identical retry with the same creation key returns the current item with
+no extra upsert or wake-up; different content conflicts. Public project
+creation can supply a key. Agent sends normally use their durable tool task
+IDs (scoped by originating project for deliveries to main). Answer instructions
+and final notices for project instructions or questions instead key off the
+item being answered or reported on.
+
+When closing an item requires an answer or result in the opposite inbox, the
+recipient record must commit first. The source owner checks for that immutable
+record before updating its own status, without holding a transaction across
+databases. If the send fails, leave the source obligation open. If the status
+update is interrupted after delivery, the recipient item remains committed;
+a retry can reuse it rather than sending again.
+
+### Inbox limitations
+
+- Main inbox delivery is immediate, but processing waits for a user-driven
+  main-chat turn.
+- Cross-database delivery and source status changes are separate commits.
+- Explicit proposal reports can be omitted or interrupted. The project ledger
+  remains authoritative.
+- An abort can withdraw a project wake-up while leaving a valid `open` item.
+  Retrying with the same creation key does not admit another wake-up.
+- Idempotency prevents duplicate delivery for a creation key, not equivalent
+  messages that a model independently composes.
+- Inbox lists return all retained items, without retention or pagination.
+- Standalone projects have no main inbox.
 
 ## Timeline delivery
 
-The ledger holds inbox items, tasks, works, and approvals. An inbox item
-starts `open`, and its type, title, and body are immutable. Only proposals can
-be accepted or declined, and only proposals can carry a status reason.
-In daemon mode, a project instruction or question can be marked `done` only
-after a result or answer notice referencing it (`relatedId`) has been delivered
-to main. In standalone mode, the orchestrator reports in the project
-conversation instead. Proposal declines and completions can be reported to main
-explicitly; proposal reports are not automatic. Notices can be marked `done`
-after processing. `done` inbox items cannot be reopened.
-
-Tasks are non-nested implementation units and store the links (`inboxItemIds`)
-to proposals and instructions; inbox items do not store reverse links. An
-accepted proposal must always have at least one linked task. Declining or
-reopening an accepted proposal leaves its task links intact. An accepted
-proposal is complete when all its linked tasks are `done`; completion is not
-stored as an inbox status. Completing linked tasks does not close an
-instruction. Work is one delegation, optionally linked to a task
-via `work.taskId`. Surfaces can bind the read-only `txtbx.tasks.list` and
-`txtbx.works.list` capabilities. Immutable surfaces are
-stored by ID in a separate Pi Durable document, which `POST /invoke` uses to
-resolve bindings.
+See [Inboxes](#inboxes) for inbox state and delivery. Tasks record outcomes;
+Work is one delegation, optionally linked to a task via `work.taskId`.
+Surfaces can bind the read-only `txtbx.tasks.list` and `txtbx.works.list`
+capabilities. Immutable surfaces are stored by ID in a separate Pi Durable
+document, which `POST /invoke` uses to resolve bindings.
 `/snapshot` and `/run` return that index as top-level `surfaces`. SSE embeds
 artifacts in timeline items instead, including on initial load and backfill.
 `txtbx.ledger.read` does not return surfaces; use `txtbx.surfaces.list` to list them.
@@ -197,10 +261,10 @@ query bindings. An explicit query is logged even with `effect: "query"`.
 
 ## Roles
 
-Only the project orchestrator manages project inbox obligations (`list_inbox`
-and `update_inbox_item`) and manages tasks (`create_task`, `update_task`, and
-`list_tasks`). It assigns work with `delegate_worker` and publishes artifacts
-with `publish_surface`. Delegation returns `{workId, status: "started"}` and
+The project orchestrator handles [project inbox obligations](#inboxes) and
+manages tasks (`create_task`, `update_task`, and `list_tasks`). It assigns work
+with `delegate_worker` and publishes artifacts with `publish_surface`.
+Delegation returns `{workId, status: "started"}` and
 records the work as `running`. Workers run independently and may run in
 parallel. A report and its completion notice commit together; the notice
 contains only the work ID and status. Read the report with `list_works`.
@@ -212,10 +276,9 @@ The standalone CLI keeps the runtime open for work and its follow-up turns.
 A worker is a child conversation with the orchestrator extension removed.
 A fail-closed `beforeTool` guard checks each call against the durable work
 and current host policy, and confines `read`/`write`/`edit` paths to the project
-root (including through symlinks). Workers can send proposals to their own
-project with `send_proposal` independently of their coding grants, but cannot
-list or update inbox items. A report that is not valid JSON in the required
-shape becomes `blocked`, not success.
+root (including through symlinks). [Inbox permissions](#records-and-ownership)
+are separate from coding grants. A report that is not valid JSON in the
+required shape becomes `blocked`, not success.
 
 Publishing a surface grants no authority. Surface calls go through the
 gateway: translation, policy decision, then an allowlisted executor or a
@@ -230,9 +293,7 @@ resolves, another invoke can create a new approval.
 
 ## Known limits
 
-- Existing databases using the former Request ledger, creation keys, or
-  timeline format are not migrated by the Inbox rename. Use a fresh state
-  directory or local SQLite path rather than reusing pre-Inbox state.
+- See [Inbox limitations](#inbox-limitations) for delivery and retention limits.
 - The daemon does not serve the web UI. The daemon API is unauthenticated
   and binds loopback by default; expose it only to trusted clients. The
   browser origin check is not authentication for native clients.

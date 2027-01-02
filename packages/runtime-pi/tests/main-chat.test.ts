@@ -41,7 +41,6 @@ it("exposes only routing, read, and main inbox tools and cannot dispatch project
         "list_project_inbox",
         "list_projects",
         "list_tasks",
-        "list_works",
         "mark_inbox_item_done",
         "send_to_project",
       ]);
@@ -171,9 +170,8 @@ async function openMain(
       },
       listProjectInbox,
       listTasks: async () => [],
-      listWorks: async () => [],
       async sendToProject() {
-        throw new Error("unexpected proposal delivery");
+        throw new Error("unexpected project inbox delivery");
       },
     },
   );

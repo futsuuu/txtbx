@@ -14,7 +14,7 @@ vp install
 
 # deterministic demo, no credentials or network
 mkdir -p /tmp/txtbx-demo
-vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Inspect this workspace"
+vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Run the smoke demo"
 vp run txtbx -- inspect --fake --cwd /tmp/txtbx-demo
 
 # start the web UI and daemon together
@@ -43,9 +43,10 @@ vp run txtbx -- inspect --cwd "$PWD"
 
 Vite starts and stops a daemon on port 7337 and proxies `/api` to it.
 Use **Main** for chat across projects, **Projects** to register or open a
-workspace, and **Settings** to manage provider credentials. In a workspace,
-use **Send to inbox** to submit a proposal for triage, or use project chat to
-speak directly with the orchestrator. The task list is read-only. Use
+workspace, and **Settings** to manage provider credentials. On the project
+screen, choose a type in **Inbox** (the default is **Proposal**), enter a title
+and optional body, then click **Send to inbox**. You can still speak directly
+with the orchestrator in project chat. The task list is read-only. Use
 **Refresh projects** to pick up registrations made elsewhere. CLI
 `project add` sends absolute roots unchanged and prefixes relative roots
 with the client's current directory; the daemon resolves symlinks and `..`.
@@ -98,10 +99,9 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
 - `POST /projects` — register `{ name, root }` and return the record (`201`).
   Use an absolute directory on the daemon host. Invalid or already registered
   roots return `400`.
-
-- `GET /main/inbox` — list the main inbox, including each item's originating project.
-  It is read-only; incoming messages do not start a run and are available to
-  process on the next main-chat turn.
+- `GET /main/inbox` — list messages delivered to main chat, including the
+  originating project for each item. Main chat processes incoming items on its
+  next user-driven turn.
 
 See [Main chat](docs/architecture.md#main-chat) for the other `/main` endpoints.
 
@@ -117,12 +117,10 @@ return `404`; there are no unprefixed runtime routes.
 `{ "type": "proposal", "title": "…", "body": "…", "creationKey": "…" }`.
 The type (`proposal`, `instruction`, `question`, or `notice`) and a nonblank
 `title` are required; `body` and `creationKey` are optional.
-Creation returns the inbox item with `201`. Retrying the same key with the
-same type, trimmed title, and optional body returns the current item without
-creating another. Reusing the key with different content returns `409`.
-This endpoint does not accept `relatedId`.
+Creation returns the inbox item with `201`, or `409` if the creation key is
+already in use for different content. This endpoint does not accept `relatedId`.
 
-See [architecture](docs/architecture.md) for admission and streaming behavior.
+See [Inboxes](docs/architecture.md#inboxes) for lifecycle and delivery guarantees.
 
 ### Provider credentials
 

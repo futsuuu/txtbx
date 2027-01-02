@@ -13,6 +13,7 @@ export class InboxCreationConflictError extends Error {
 }
 
 export const INBOX_ITEM_CREATED_ENTRY = "txtbx.inbox-item-created";
+export const INBOX_ITEM_CREATED_NOTICE = "New txtbx inbox item: ";
 
 export type MainInboxDelivery = Pick<InboxItem, "title" | "body"> &
   (
@@ -124,7 +125,7 @@ export async function createInboxItem(
     await root.admit(tx, {
       type: "input",
       whenBusy: "followUp",
-      content: `New txtbx inbox item: ${record.id}. Use list_inbox to read it.`,
+      content: `${INBOX_ITEM_CREATED_NOTICE}${record.id}. Use list_inbox to read it.`,
       entry: { kind: INBOX_ITEM_CREATED_ENTRY, data: { inboxItemId: record.id } },
     });
   }

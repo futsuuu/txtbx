@@ -200,7 +200,7 @@ it("returns registry validation and duplicate-root failures as create_project to
   expect(await getJson(`${daemon.url}/projects`)).toEqual([project]);
 });
 
-it("reads real task and work records from only the requested project without changing it", async ({
+it("reads inbox and task progress from only the requested project without changing it", async ({
   onTestFinished,
 }) => {
   const { directory, start } = await mainChatFixture(onTestFinished);
@@ -252,15 +252,15 @@ it("reads real task and work records from only the requested project without cha
   const beforeMessages = (await runtime.root.context(BACKGROUND_CONTEXT)).messages;
 
   main.setResponses([
-    listProjectRecords(target.id),
+    readProjectProgress(target.id),
     (transcript) => {
+      expect(JSON.parse(resultText(transcript, "list_project_inbox"))).toEqual([inboxItem]);
       expect(JSON.parse(resultText(transcript, "list_tasks"))).toEqual(tasks);
-      expect(JSON.parse(resultText(transcript, "list_works"))).toEqual(works);
-      return listProjectRecords(other.id);
+      return readProjectProgress(other.id);
     },
     (transcript) => {
+      expect(JSON.parse(resultText(transcript, "list_project_inbox"))).toEqual([]);
       expect(JSON.parse(resultText(transcript, "list_tasks"))).toEqual([]);
-      expect(JSON.parse(resultText(transcript, "list_works"))).toEqual([]);
       return fauxAssistantMessage("Target verified its totals; Other has no records");
     },
   ]);
@@ -283,7 +283,7 @@ it("reads real task and work records from only the requested project without cha
   expect(await untouched.runState()).toEqual({ active: false, queued: 0 });
 });
 
-it.for(["list_project_inbox", "list_tasks", "list_works", "send_to_project"])(
+it.for(["list_project_inbox", "list_tasks", "send_to_project"])(
   "returns an unknown project as a %s tool error",
   async (tool, { onTestFinished }) => {
     const { start } = await mainChatFixture(onTestFinished);
@@ -1518,9 +1518,9 @@ function call(name: string, args: Parameters<typeof fauxToolCall>[1] = {}) {
   return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 }
 
-function listProjectRecords(projectId: string) {
+function readProjectProgress(projectId: string) {
   return fauxAssistantMessage(
-    [fauxToolCall("list_tasks", { projectId }), fauxToolCall("list_works", { projectId })],
+    [fauxToolCall("list_project_inbox", { projectId }), fauxToolCall("list_tasks", { projectId })],
     { stopReason: "toolUse" },
   );
 }

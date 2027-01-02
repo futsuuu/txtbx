@@ -225,7 +225,7 @@ describe("inbox wire schemas", () => {
   it("parses mutation and list responses without treating completion as a status", () => {
     expect(parseWire(CreateInboxItemResponseSchema, proposal)).toEqual(proposal);
     expect(parseWire(ListInboxResponseSchema, [proposal])).toEqual([proposal]);
-    for (const id of [proposal.id.replace("inbox-", "request-"), "inbox-not-a-uuid"]) {
+    for (const id of [proposal.id.slice("inbox-".length), "inbox-not-a-uuid"]) {
       expect(safeParseWire(CreateInboxItemResponseSchema, { ...proposal, id }).success).toBe(false);
     }
     expect(safeParseWire(ListInboxResponseSchema, [{ ...proposal, status: "done" }]).success).toBe(

@@ -3,7 +3,13 @@ import type { CredentialStore, FauxResponseFactory, Models } from "@earendil-wor
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { ModelRef } from "@txtbx/protocol";
 import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
-import { DELEGATE_WORKER_TOOL, LIST_WORKS_TOOL, PUBLISH_SURFACE_TOOL } from "./extensions.ts";
+import {
+  DELEGATE_WORKER_TOOL,
+  LIST_INBOX_TOOL,
+  LIST_WORKS_TOOL,
+  PUBLISH_SURFACE_TOOL,
+} from "./extensions.ts";
+import { INBOX_ITEM_CREATED_NOTICE } from "./inbox.ts";
 import { LIST_PROJECTS_TOOL } from "./main-chat.ts";
 import { WORK_FINISHED_NOTICE } from "./worker-provider.ts";
 
@@ -31,26 +37,32 @@ export function createScriptedDemoModels({
                 .flatMap((block) => (block.type === "text" ? [block.text] : []))
                 .join("\n"),
           );
-        case "read":
+        case LIST_INBOX_TOOL:
+          return fauxAssistantMessage(
+            last.isError
+              ? "Demo: could not read the inbox."
+              : "Demo: read the inbox without changing any items.",
+          );
+        case "bash": {
+          const passed =
+            !last.isError &&
+            last.content.some(
+              (block) => block.type === "text" && block.text.trim() === "txtbx smoke probe",
+            );
           return fauxAssistantMessage(
             JSON.stringify({
-              status: "completed",
-              summary:
-                "The workspace is a Vite+ pnpm monorepo for the txtbx headless harness prototype.",
-              evidence: [
-                {
-                  kind: "observation",
-                  summary:
-                    "The scripted worker attempted to read README.md in its isolated conversation.",
-                  reference: "txtbx demo",
-                },
-              ],
+              status: passed ? "completed" : "blocked",
+              summary: passed
+                ? "The worker shell smoke probe passed."
+                : "The worker shell smoke probe did not return the expected output.",
+              evidence: passed
+                ? [{ kind: "observation", summary: 'The shell printed "txtbx smoke probe".' }]
+                : [],
               artifacts: [],
-              uncertainties: [
-                "This report is scripted and does not prove a real model inspected files.",
-              ],
+              uncertainties: ["No workspace files were inspected."],
             }),
           );
+        }
         case DELEGATE_WORKER_TOOL:
           return fauxAssistantMessage("Worker started. I’ll read its report when it finishes.");
         case LIST_WORKS_TOOL:
@@ -87,11 +99,11 @@ export function createScriptedDemoModels({
       if (last.content.startsWith(WORK_FINISHED_NOTICE)) {
         return call(LIST_WORKS_TOOL);
       }
-      if (last.content.startsWith("New txtbx inbox item:")) {
-        return fauxAssistantMessage("Inbox item received.");
+      if (last.content.startsWith(INBOX_ITEM_CREATED_NOTICE)) {
+        return call(LIST_INBOX_TOOL);
       }
       if (last.content.startsWith("You are a txtbx worker.")) {
-        return call("read", { path: "README.md" });
+        return call("bash", { command: String.raw`printf '%s\n' 'txtbx smoke probe'` });
       }
     }
     if (
@@ -104,10 +116,10 @@ export function createScriptedDemoModels({
       return call(LIST_PROJECTS_TOOL);
     }
     return call(DELEGATE_WORKER_TOOL, {
-      objective: "Inspect the workspace root and report what kind of project this appears to be.",
-      context: "This is a deterministic txtbx smoke run. Use read-only evidence.",
-      acceptanceCriteria: ["Name the evidence you inspected", "Return the required JSON report"],
-      capabilities: ["read", "bash"],
+      objective: "Run a shell smoke probe and report whether it produced the expected output.",
+      context: "This is a deterministic txtbx smoke run. Do not inspect or modify workspace files.",
+      acceptanceCriteria: ["Print the smoke marker", "Return the required JSON report"],
+      capabilities: ["bash"],
       maxTurns: 8,
     });
   };

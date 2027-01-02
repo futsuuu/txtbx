@@ -220,9 +220,6 @@ export async function startDaemon({
       async listTasks(projectId) {
         return (await runtimeFor(requireProject(projectId))).listTasks();
       },
-      async listWorks(projectId) {
-        return (await runtimeFor(requireProject(projectId))).listWorks();
-      },
       async sendToProject(projectId, { relatedId, ...input }, signal) {
         signal?.throwIfAborted();
         // Opening the runtime is shared with other callers; only the write is cancellable.

@@ -8,14 +8,12 @@ import type {
   ProjectRecord,
   InboxItem,
   TaskRecord,
-  WorkRecord,
 } from "@txtbx/protocol";
 import { INBOX_ITEM_TYPES } from "@txtbx/protocol";
 import {
   assertOrchestratorCapability,
   LIST_INBOX_TOOL,
   LIST_TASKS_TOOL,
-  LIST_WORKS_TOOL,
   structuredToolResult,
 } from "./extensions.ts";
 import { listInboxItems, readInboxItem, readInboxReference, updateInboxItem } from "./inbox.ts";
@@ -39,7 +37,6 @@ export interface MainChatProjects {
   ): Promise<ProjectRecord>;
   listProjectInbox(projectId: string): Promise<Array<InboxItem>>;
   listTasks(projectId: string): Promise<Array<TaskRecord>>;
-  listWorks(projectId: string): Promise<Array<WorkRecord>>;
   /** Commit an inbox item and its notice once per tool task or answered question. */
   sendToProject(
     projectId: string,
@@ -140,7 +137,7 @@ export function createMainChatExtension(
   const sendToProject = defineTool({
     name: SEND_TO_PROJECT_TOOL,
     description:
-      "Deliver a message to the project identified by projectId. Use proposal for declinable work, instruction for required action, question for an answer, and notice for information only. Return a user's answer to a project question as an instruction with relatedId set to the main question ID. Delivery is not proof of execution.",
+      "Deliver an inbox item to the project identified by projectId. Use proposal for declinable work, instruction for required action, question to ask the project for an answer, and notice for information only. To answer a question in the main inbox, send an instruction to its originating project with relatedId set to the main question's inbox item ID. Delivery is not proof of execution.",
     parameters: obj({
       projectId: str(),
       type: oneOf(INBOX_ITEM_TYPES),
@@ -196,18 +193,6 @@ export function createMainChatExtension(
       return structuredToolResult(await projects.listTasks(projectId));
     },
   });
-  const listWorks = defineTool({
-    name: LIST_WORKS_TOOL,
-    description:
-      "Read-only: list work records for the registered project identified by projectId, including statuses, optional task IDs, and worker reports.",
-    parameters: obj({ projectId: str() }),
-    structuredOutputSchema: unsafe<Array<WorkRecord>>(),
-    replay: "safe",
-    execute: async ({ projectId }) => {
-      assertOrchestratorCapability("txtbx.works.list");
-      return structuredToolResult(await projects.listWorks(projectId));
-    },
-  });
   return defineExtension({
     name: "txtbx-main-chat",
     tools: [
@@ -218,7 +203,6 @@ export function createMainChatExtension(
       listProjectInbox,
       sendToProject,
       listTasks,
-      listWorks,
     ],
   });
 }

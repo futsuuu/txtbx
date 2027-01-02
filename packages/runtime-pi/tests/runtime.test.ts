@@ -20,6 +20,30 @@ import {
 } from "../src/index.ts";
 
 describe("txtbx Pi Durable runtime", () => {
+  it("reads a project inbox delivery in demo mode without delegating or changing the item", async ({
+    onTestFinished,
+  }) => {
+    const runtime = await openTxtbxRuntime({
+      storage: createMemoryStorage(),
+      models: createScriptedDemoModels(),
+      cwd: process.cwd(),
+      orchestratorModel: DEMO_MODEL,
+      workerModel: DEMO_MODEL,
+    });
+    onTestFinished(runtime.close);
+    const item = await runtime.createInboxItem({ type: "proposal", title: "Check totals" });
+    await runtime.waitForIdle();
+
+    const { messages } = await runtime.root.context(BACKGROUND_CONTEXT);
+    expect(messages.findLast((message) => message.role === "toolResult")).toMatchObject({
+      toolName: "list_inbox",
+      isError: false,
+      content: [{ type: "text", text: JSON.stringify([item], null, 2) }],
+    });
+    expect(await runtime.listInbox()).toEqual([item]);
+    expect((await runtime.inspect()).ledger.works).toEqual({});
+  });
+
   it("persists worker and approval state separately from published surface artifacts", async () => {
     const directory = await mkdtemp(join(tmpdir(), "txtbx-runtime-"));
     const databasePath = join(directory, "state.sqlite");
@@ -39,8 +63,14 @@ describe("txtbx Pi Durable runtime", () => {
       const workRecords = Object.values(ledger.works);
       expect(workRecords).toHaveLength(1);
       const [workRecord] = workRecords;
-      expect(workRecord.status).toBe("completed");
-      expect(workRecord.work.capabilities).toEqual(["read", "bash"]);
+      expect(workRecord).toMatchObject({
+        status: "completed",
+        work: { capabilities: ["bash"] },
+        report: {
+          summary: "The worker shell smoke probe passed.",
+          uncertainties: ["No workspace files were inspected."],
+        },
+      });
       const workId = workRecord.work.id;
       const { messages } = await runtime.root.context(BACKGROUND_CONTEXT);
       expect(messages).toEqual(
