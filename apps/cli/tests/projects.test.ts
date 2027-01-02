@@ -394,9 +394,7 @@ it("opens each runtime once on demand and closes all opened runtimes on shutdown
   }
 });
 
-it("lists and adds projects from the CLI, and requires an explicit project for daemon runtime commands", async ({
-  onTestFinished,
-}) => {
+it("lists and adds projects from the CLI", async ({ onTestFinished }) => {
   const directory = await temporaryDirectory(onTestFinished);
   const daemon = await openCliDaemon([
     "--fake",
@@ -412,11 +410,7 @@ it("lists and adds projects from the CLI, and requires an explicit project for d
   const alias = join(workspace, "alias");
   await Promise.all([mkdir(workspace), mkdir(nested, { recursive: true })]);
   await symlink(nested, alias, "dir");
-  const cli = (...args: Array<string>) =>
-    runCli(process.execPath, [cliPath, ...args, "--json"], {
-      cwd: workspace,
-      env: { ...process.env, TXTBX_DAEMON_URL: daemon.url },
-    });
+  const cli = projectCli(daemon.url, workspace);
   expect(JSON.parse((await cli("projects")).stdout)).toEqual([]);
   const added = await cli("project", "add", "My project", ".");
   const project = parseWire(ProjectRecordSchema, JSON.parse(added.stdout));
@@ -425,6 +419,24 @@ it("lists and adds projects from the CLI, and requires an explicit project for d
   const linkedProject = parseWire(ProjectRecordSchema, JSON.parse(throughAlias.stdout));
   expect(linkedProject.root).toBe(target);
   expect(JSON.parse((await cli("projects")).stdout)).toEqual([project, linkedProject]);
+});
+
+it("requires an explicit project for daemon runtime commands", async ({ onTestFinished }) => {
+  const directory = await temporaryDirectory(onTestFinished);
+  const workspace = join(directory, "workspace");
+  await mkdir(workspace);
+  const daemon = await openCliDaemon([
+    "--fake",
+    "--port",
+    "0",
+    "--state-dir",
+    join(directory, "state"),
+  ]);
+  onTestFinished(daemon.close);
+  const response = await post(daemon.url, "/projects", { name: "Workspace", root: workspace });
+  expect(response.status).toBe(201);
+  const project = parseWire(ProjectRecordSchema, await response.json());
+  const cli = projectCli(daemon.url, workspace);
   await expect(cli("tasks")).rejects.toMatchObject({
     code: 2,
     stderr: expect.stringContaining("require --project <id>"),
@@ -494,6 +506,14 @@ it("rejects local credential state inside the workspace, including unresolved sy
   }
   expect(await readdir(workspace)).toEqual([]);
 });
+
+function projectCli(daemonUrl: string, cwd: string) {
+  return (...args: Array<string>) =>
+    runCli(process.execPath, [cliPath, ...args, "--json"], {
+      cwd,
+      env: { ...process.env, TXTBX_DAEMON_URL: daemonUrl },
+    });
+}
 
 async function temporaryDirectory(onFinish: (cleanup: () => Promise<void>) => void) {
   const directory = await mkdtemp(join(tmpdir(), "txtbx-projects-"));
