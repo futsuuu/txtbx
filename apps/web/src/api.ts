@@ -15,9 +15,15 @@ export async function readResponse<T>(response: Response, schema: ZodType<T>): P
   return parsed.data;
 }
 
-export async function post<T>(path: string, schema: ZodType<T>, body?: JsonObject): Promise<T> {
+export async function post<T>(
+  path: string,
+  schema: ZodType<T>,
+  body?: JsonObject,
+  signal?: AbortSignal,
+): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method: "POST",
+    ...(signal === undefined ? {} : { signal }),
     ...(body === undefined
       ? {}
       : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),

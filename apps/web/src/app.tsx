@@ -2,6 +2,7 @@ import { createRouter, useLocation, useMatch } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { Project } from "./project.tsx";
 import { Projects } from "./projects.tsx";
+import { Settings } from "./settings.tsx";
 
 const Router = createRouter({
   routes: [
@@ -45,10 +46,6 @@ function Shell(props: { children: JSX.Element }) {
 
 function Main() {
   return <h2>Main chat</h2>;
-}
-
-function Settings() {
-  return <h2>Settings</h2>;
 }
 
 function NotFound() {
