@@ -17,7 +17,7 @@ mkdir -p /tmp/txtbx-demo
 vp run txtbx -- run --fake --cwd /tmp/txtbx-demo "Inspect this workspace"
 vp run txtbx -- inspect --fake --cwd /tmp/txtbx-demo
 
-# start the web UI and daemon together (provider setup: see Daemon API below)
+# start the web UI and daemon together
 # quit Vite with q + Enter or Ctrl-C to stop both
 vp run dev
 # in a browser, open the loopback URL printed by Vite
@@ -41,9 +41,10 @@ vp run txtbx -- inspect --cwd "$PWD"
 ```
 
 Vite starts and stops a daemon on port 7337 and proxies `/api` to it.
-Register and select a project to use its timeline and composer. Submit an
-issue or feature for triage with **Add request**; the task list is read-only.
-Use **Refresh projects** to pick up registrations made elsewhere. CLI
+Use **Main** for chat across projects, **Projects** to register or open a
+workspace, and **Settings** to manage provider credentials. In a workspace,
+submit an issue or feature for triage with **Add request**; the task list is
+read-only. Use **Refresh projects** to pick up registrations made elsewhere. CLI
 `project add` sends absolute roots unchanged and prefixes relative roots
 with the client's current directory; the daemon resolves symlinks and `..`.
 

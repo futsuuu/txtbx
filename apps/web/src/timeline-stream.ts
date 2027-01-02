@@ -25,15 +25,18 @@ import { errorMessage, readResponse } from "./api.ts";
 import { emptyTimeline, orderedItems, updateTimeline } from "./timeline-state.ts";
 import type { Event, Page, Snapshot, TimelineState, Update } from "./timeline-state.ts";
 
-export const rootSchemas = {
+export const mainSchemas = {
   snapshot: TimelineSnapshotSchema,
   event: TimelineEventSchema,
+  root: true,
+};
+export const rootSchemas = {
+  ...mainSchemas,
   page: TimelinePageSchema,
   approval: (item: TimelineItem) => (item.type === "approval" ? item.record : undefined),
   requestRecord: (item: TimelineItem) => (item.type === "request" ? item.record : undefined),
   taskRecord: (item: TimelineItem) => (item.type === "task" ? item.record : undefined),
   workRecord: (item: TimelineItem) => (item.type === "work" ? item.record : undefined),
-  root: true,
 };
 export const workerSchemas = {
   snapshot: WorkerTimelineSnapshotSchema,
@@ -44,7 +47,7 @@ export const workerSchemas = {
 type StreamSchemas<Item> = {
   snapshot: ZodType<Snapshot<Item>>;
   event: ZodType<Event<Item>>;
-  page: ZodType<Page<Item>>;
+  page?: ZodType<Page<Item>>;
   approval?: (item: Item) => ApprovalRecord | undefined;
   requestRecord?: (item: Item) => RequestRecord | undefined;
   taskRecord?: (item: Item) => TaskRecord | undefined;
@@ -86,7 +89,7 @@ export function useTimeline<Item extends { readonly itemId: string }>(
 
   async function loadMore() {
     const { nextBefore: before, generation } = state();
-    if (before === null || loading()) {
+    if (schemas.page === undefined || before === null || loading()) {
       return;
     }
     setLoading(true);
@@ -107,7 +110,8 @@ export function useTimeline<Item extends { readonly itemId: string }>(
     }
   }
 
-  return { state, items, connected, connection, loading, pageError, loadMore };
+  const canLoadMore = () => schemas.page !== undefined && state().nextBefore !== null;
+  return { state, items, connected, connection, loading, pageError, canLoadMore, loadMore };
 }
 
 export type TimelineFeed<Item extends { readonly itemId: string }> = ReturnType<

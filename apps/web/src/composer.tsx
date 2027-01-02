@@ -3,7 +3,7 @@ import { createSignal, Show } from "solid-js";
 import { errorMessage, post } from "./api.ts";
 
 export function Composer(props: {
-  projectPath: string;
+  path: string;
   showPrompt: boolean;
   connected: boolean;
   running: boolean;
@@ -29,7 +29,7 @@ export function Composer(props: {
     setError("");
     try {
       // The daemon waits for settlement. Only SSE supplies the visible answer.
-      const result = await post(`${props.projectPath}/run`, TxtbxRunResultSchema, submission);
+      const result = await post(`${props.path}/run`, TxtbxRunResultSchema, submission);
       setRetry(undefined);
       setDraft("");
       if (result.status === "unanswered" && result.reason !== "aborted") {
@@ -51,7 +51,7 @@ export function Composer(props: {
     setAborting(true);
     setAbortError("");
     try {
-      await post(`${props.projectPath}/abort`, TxtbxAbortResultSchema);
+      await post(`${props.path}/abort`, TxtbxAbortResultSchema);
     } catch (error_) {
       setAbortError(errorMessage(error_));
     } finally {

@@ -17,7 +17,7 @@ export function FeedControls<Item extends { readonly itemId: string }>(props: {
               : "Reconnecting…"}
         </p>
       </Show>
-      <Show when={feed.state().nextBefore !== null}>
+      <Show when={feed.canLoadMore()}>
         <button type="button" disabled={feed.loading()} onClick={() => void feed.loadMore()}>
           {feed.loading() ? "Loading…" : "Load more"}
         </button>

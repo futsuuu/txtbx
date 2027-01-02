@@ -23,7 +23,7 @@ test("retries the same submission after losing a run response", async () => {
     );
   vi.stubGlobal("fetch", fetch);
   const container = mount(() => (
-    <Composer projectPath={projectPath} showPrompt connected running={false} />
+    <Composer path={projectPath} showPrompt connected running={false} />
   ));
   const prompt = container.querySelector("textarea")!;
   expect(button(container, "Send").disabled).toBe(true);
@@ -51,13 +51,7 @@ test("retries the same submission after losing a run response", async () => {
 test("offers Abort without labeling a new prompt queued when only a worker is running", () => {
   const [workRunning, setWorkRunning] = createSignal(true);
   const container = mount(() => (
-    <Composer
-      projectPath={projectPath}
-      showPrompt
-      connected
-      running={false}
-      workRunning={workRunning()}
-    />
+    <Composer path={projectPath} showPrompt connected running={false} workRunning={workRunning()} />
   ));
   expect(button(container, "Abort").disabled).toBe(false);
   expect(button(container, "Send").textContent).toBe("Send");
@@ -72,7 +66,7 @@ test("keeps Abort available during a run started elsewhere, even with the prompt
   vi.stubGlobal("fetch", fetch);
   const [running, setRunning] = createSignal(false);
   const container = mount(() => (
-    <Composer projectPath={projectPath} showPrompt={false} connected running={running()} />
+    <Composer path={projectPath} showPrompt={false} connected running={running()} />
   ));
   expect(findButton(container, "Abort")).toBeUndefined();
 

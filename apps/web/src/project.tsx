@@ -76,7 +76,7 @@ function ProjectWorkspace(props: { projectPath: string }) {
         )}
       </Show>
       <Composer
-        projectPath={projectPath}
+        path={projectPath}
         showPrompt={selectedWorkId() === undefined}
         connected={feed.connected() && feed.state().runState !== null}
         running={running()}

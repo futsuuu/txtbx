@@ -26,6 +26,24 @@ test("the browser blocks cross-origin reads of proxied snapshot and SSE response
   });
 });
 
+test("runs and aborts main chat over the proxy while rendering native SSE", async () => {
+  mount(() => <App />);
+  await page.getByRole("link", { name: "Main", exact: true }).click();
+  await expect.element(page.getByRole("heading", { name: "Main chat" })).toBeVisible();
+  await expect.element(page.getByText("Model: fixture/chat")).toBeVisible();
+  await expect.element(page.getByText("Main chat history")).toBeVisible();
+
+  const prompt = page.getByRole("textbox", { name: "Prompt" });
+  await prompt.fill("**Browser prompt**");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.element(page.getByText("You: **Browser prompt**")).toBeVisible();
+  await expect.element(page.getByText("Main streaming")).toBeVisible();
+  await page.getByRole("button", { name: "Abort" }).click();
+  await expect.element(page.getByText("Run aborted")).toBeVisible();
+  await expect.element(page.getByText("Main streaming")).not.toBeInTheDocument();
+  await expect.element(prompt).toHaveValue("");
+});
+
 test("preserves POST authority and resumes native SSE from the last applied cursor", async () => {
   mount(() => <App />);
   await page.getByRole("link", { name: "Projects" }).click();

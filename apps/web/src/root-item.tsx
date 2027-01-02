@@ -2,6 +2,7 @@ import { ApprovalRecordSchema } from "@txtbx/protocol";
 import type { ApprovalRecord, TimelineItem } from "@txtbx/protocol";
 import { createSignal, Show } from "solid-js";
 import { errorMessage, post } from "./api.ts";
+import { ChatMessage } from "./chat-message.tsx";
 import { MarkdownMessage } from "./markdown-message.tsx";
 import { Surface } from "./surface.tsx";
 
@@ -15,14 +16,9 @@ export function RootItem(props: {
   const item = props.item;
   switch (item.type) {
     case "user.prompt":
-      return (
-        <div class="plain">
-          <strong>You: </strong>
-          {item.text}
-        </div>
-      );
     case "orchestrator.message":
-      return <MarkdownMessage text={item.text} />;
+    case "run.aborted":
+      return <ChatMessage item={item} />;
     case "request":
       return (
         <div class="plain">
@@ -66,8 +62,6 @@ export function RootItem(props: {
           {item.capability}: {item.result.status}
         </div>
       );
-    case "run.aborted":
-      return <div>Run aborted</div>;
   }
 }
 
