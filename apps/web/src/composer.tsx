@@ -124,13 +124,7 @@ export function Composer(props: {
         />
         <div class="actions">
           <button type="submit" disabled={!canSend(pending())}>
-            {sending()
-              ? "Sending…"
-              : retry()
-                ? "Retry send"
-                : props.running
-                  ? "Queue prompt"
-                  : "Send"}
+            {sending() ? "Sending…" : retry() ? "Retry send" : "Send"}
           </button>
           <Show when={retry()}>
             <button

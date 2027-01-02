@@ -343,6 +343,7 @@ test("keeps the worker feed mounted through an orchestrator reset and restores o
   flush();
   expect(worker.closed).toBe(true);
   expect(container.querySelector("#prompt")?.closest("[hidden]")).toBeNull();
+  expect(button(container, "Send").disabled).toBe(true);
   expect(container.querySelector('[aria-label="Orchestrator timeline"]')?.textContent).toContain(
     "not_implemented: No executor yet",
   );
