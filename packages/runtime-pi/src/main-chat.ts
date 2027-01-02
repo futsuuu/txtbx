@@ -1,5 +1,7 @@
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str, unsafe } from "@earendil-works/pi-schema";
+import { TxtbxValidationError } from "@txtbx/core";
 import type {
   CreateProjectRequest,
   CreateInboxItemRequest,
@@ -11,13 +13,16 @@ import type {
 import { INBOX_ITEM_TYPES } from "@txtbx/protocol";
 import {
   assertOrchestratorCapability,
+  LIST_INBOX_TOOL,
   LIST_TASKS_TOOL,
   LIST_WORKS_TOOL,
   structuredToolResult,
 } from "./extensions.ts";
+import { listInboxItems, readInboxItem, updateInboxItem } from "./inbox.ts";
 
 export const LIST_PROJECTS_TOOL = "list_projects";
 export const CREATE_PROJECT_TOOL = "create_project";
+export const MARK_INBOX_ITEM_DONE_TOOL = "mark_inbox_item_done";
 export const LIST_PROJECT_INBOX_TOOL = "list_project_inbox";
 export const SEND_TO_PROJECT_TOOL = "send_to_project";
 
@@ -38,7 +43,10 @@ export interface MainChatProjects {
   ): Promise<InboxItem>;
 }
 
-export function createMainChatExtension(projects: MainChatProjects) {
+export function createMainChatExtension(
+  projects: MainChatProjects,
+  { rootConversationId, now }: { rootConversationId: () => ConversationId; now: () => Date },
+) {
   const listProjects = defineTool({
     name: LIST_PROJECTS_TOOL,
     description: "List registered projects, including their IDs, names, and roots.",
@@ -62,9 +70,60 @@ export function createMainChatExtension(projects: MainChatProjects) {
       return structuredToolResult(await projects.createProject(input, context.abortSignal));
     },
   });
+  const listInbox = defineTool({
+    name: LIST_INBOX_TOOL,
+    description:
+      "Read messages delivered to main chat. Each item identifies its originating project. Open questions need a user answer; open notices need to be read.",
+    parameters: obj({}),
+    structuredOutputSchema: unsafe<Array<InboxItem>>(),
+    replay: "safe",
+    execute: async (_input, api, context) => {
+      assertOrchestratorCapability("txtbx.inbox.list");
+      return structuredToolResult(
+        await api.commit((tx) => listInboxItems(tx, rootConversationId()), context),
+      );
+    },
+  });
+  const markInboxItemDone = defineTool({
+    name: MARK_INBOX_ITEM_DONE_TOOL,
+    description:
+      "Mark a main inbox notice as processed, or a question as answered after delivering its answer to the originating project. This cannot change a project's inbox.",
+    parameters: obj({ inboxItemId: str() }),
+    structuredOutputSchema: unsafe<InboxItem>(),
+    replay: "safe",
+    executionMode: "sequential",
+    execute: async ({ inboxItemId }, api, context) => {
+      assertOrchestratorCapability("txtbx.inbox.update");
+      const rootId = rootConversationId();
+      const item = await api.commit((tx) => readInboxItem(tx, rootId, inboxItemId), context);
+      if (item.projectId === undefined || (item.type !== "question" && item.type !== "notice")) {
+        throw new TxtbxValidationError([`not a main inbox question or notice: ${inboxItemId}`]);
+      }
+      if (item.status === "done") {
+        return structuredToolResult(item);
+      }
+      if (item.type === "question") {
+        // Never hold the main transaction while reading a different runtime.
+        const projectInbox = await projects.listProjectInbox(item.projectId);
+        if (
+          !projectInbox.some((reply) => reply.type === "instruction" && reply.relatedId === item.id)
+        ) {
+          throw new TxtbxValidationError([
+            `main inbox question ${item.id} needs a delivered answer`,
+          ]);
+        }
+      }
+      return structuredToolResult(
+        await api.commit(
+          (tx) => updateInboxItem(tx, rootId, item.id, { status: "done" }, now()),
+          context,
+        ),
+      );
+    },
+  });
   const listProjectInbox = defineTool({
     name: LIST_PROJECT_INBOX_TOOL,
-    description: "Read the current inbox of the registered project identified by projectId.",
+    description: "Read-only: list inbox items for the registered project identified by projectId.",
     parameters: obj({ projectId: str() }),
     structuredOutputSchema: unsafe<Array<InboxItem>>(),
     replay: "safe",
@@ -123,6 +182,15 @@ export function createMainChatExtension(projects: MainChatProjects) {
   });
   return defineExtension({
     name: "txtbx-main-chat",
-    tools: [listProjects, createProject, listProjectInbox, sendToProject, listTasks, listWorks],
+    tools: [
+      listProjects,
+      createProject,
+      listInbox,
+      markInboxItemDone,
+      listProjectInbox,
+      sendToProject,
+      listTasks,
+      listWorks,
+    ],
   });
 }

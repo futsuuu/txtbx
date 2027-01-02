@@ -1,10 +1,11 @@
 import { TxtbxInspectionSchema } from "@txtbx/protocol";
-import type { ModelRef } from "@txtbx/protocol";
+import type { InboxItem, ModelRef } from "@txtbx/protocol";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { errorMessage, readResponse } from "./api.ts";
 import { ChatMessage, isChatItem } from "./chat-message.tsx";
 import { Composer } from "./composer.tsx";
 import { FeedControls, PartialMessage } from "./feed-controls.tsx";
+import { InboxList } from "./inbox-panel.tsx";
 import { isRunning } from "./timeline-state.ts";
 import { mainSchemas, useTimeline } from "./timeline-stream.ts";
 
@@ -18,6 +19,7 @@ export function MainChat() {
     <>
       <h2>Main chat</h2>
       <MainModel />
+      <MainInbox inbox={feed.state().inbox} />
       <section aria-label="Main chat timeline">
         <FeedControls feed={feed} />
         <Show when={feed.state().nextBefore !== null}>
@@ -44,6 +46,33 @@ export function MainChat() {
         running={running()}
       />
     </>
+  );
+}
+
+function MainInbox(props: { inbox: ReadonlyMap<string, InboxItem> }) {
+  const items = createMemo(() => {
+    const open: Array<InboxItem> = [];
+    const processed: Array<InboxItem> = [];
+    for (const item of props.inbox.values()) {
+      (item.status === "open" ? open : processed).push(item);
+    }
+    return { open, processed };
+  });
+  return (
+    <section aria-labelledby="main-inbox-heading">
+      <h2 id="main-inbox-heading">Inbox</h2>
+      <Show when={props.inbox.size > 0} fallback={<p>Inbox is empty.</p>}>
+        <Show when={items().open.length > 0}>
+          <InboxList items={items().open} />
+        </Show>
+        <Show when={items().processed.length > 0}>
+          <details>
+            <summary>Processed ({items().processed.length})</summary>
+            <InboxList items={items().processed} />
+          </details>
+        </Show>
+      </Show>
+    </section>
   );
 }
 

@@ -29,12 +29,12 @@ export const mainSchemas = {
   snapshot: TimelineSnapshotSchema,
   event: TimelineEventSchema,
   root: true,
+  inboxItem: (item: TimelineItem) => (item.type === "inbox.item" ? item.record : undefined),
 };
 export const rootSchemas = {
   ...mainSchemas,
   page: TimelinePageSchema,
   approval: (item: TimelineItem) => (item.type === "approval" ? item.record : undefined),
-  inboxItem: (item: TimelineItem) => (item.type === "inbox.item" ? item.record : undefined),
   taskRecord: (item: TimelineItem) => (item.type === "task" ? item.record : undefined),
   workRecord: (item: TimelineItem) => (item.type === "work" ? item.record : undefined),
 };

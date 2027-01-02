@@ -119,6 +119,7 @@ export const InboxItemSchema = readonlyObject({
   title: nonblank,
   body: z.string().optional(),
   relatedId: inboxId.optional(),
+  projectId: uuid.optional(),
   status: InboxItemStatusSchema,
   statusReason: z.string().optional(),
   createdAt: z.iso.datetime(),
@@ -133,6 +134,23 @@ export const InboxItemSchema = readonlyObject({
       path: ["status"],
       message:
         "Proposals support open, accepted, or declined; other inbox items support open or done",
+    },
+  )
+  .refine(
+    ({ type, projectId }) => projectId === undefined || type === "question" || type === "notice",
+    {
+      path: ["projectId"],
+      message: "Main inbox items must be questions or notices",
+    },
+  )
+  .refine(
+    ({ type, relatedId, projectId }) =>
+      relatedId === undefined ||
+      (projectId === undefined ? type === "instruction" : type === "question" || type === "notice"),
+    {
+      path: ["relatedId"],
+      message:
+        "Only project instructions and main questions or notices may have a related inbox item",
     },
   )
   .refine(({ type, statusReason }) => type === "proposal" || statusReason === undefined, {
@@ -462,7 +480,7 @@ export const WorkerTimelineSnapshotSchema = readonlyObject({
 export type WorkerTimelineSnapshot = z.infer<typeof WorkerTimelineSnapshotSchema>;
 
 export const ProjectRecordSchema = readonlyObject({
-  id: z.uuid(),
+  id: uuid,
   name: nonblank,
   root: nonblank,
   createdAt: z.iso.datetime(),

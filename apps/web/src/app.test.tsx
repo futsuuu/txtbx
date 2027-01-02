@@ -197,7 +197,7 @@ test("lists inbox items from the ledger, submits a proposal, and upserts live tr
   expect(section.querySelector("li:last-child")?.textContent).toContain("Already supported");
   const entries = container.querySelectorAll(".timeline li");
   expect(entries).toHaveLength(1);
-  expect(entries[0]?.textContent).toContain("Inbox: New proposal — declined");
+  expect(entries[0]?.textContent).toContain("Inbox: Proposal — New proposal — declined");
 });
 
 test("lists read-only tasks and shows completion only after all linked tasks are done", async () => {

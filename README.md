@@ -31,6 +31,7 @@ vp run txtbx -- run --project "$project_id" "Inspect this workspace"
 vp run txtbx -- inspect --project "$project_id"
 vp run txtbx -- tasks --project "$project_id"
 vp run txtbx -- inbox --project "$project_id"
+vp run txtbx -- main-inbox
 # watch the timeline and live text (Ctrl-C to disconnect)
 curl -N "$TXTBX_DAEMON_URL/projects/$project_id/events"
 unset TXTBX_DAEMON_URL
@@ -66,7 +67,8 @@ Without a daemon URL, `run`, `inspect`, `tasks`, `inbox`, and `invoke` use
 an implicit local project. `--cwd` defaults to the current directory and `--db`
 to `<cwd>/.txtbx/state.sqlite`. With a daemon URL (`--daemon-url` or
 `TXTBX_DAEMON_URL`), those commands and `abort` require `--project <id>`.
-`inspect` does not resume pending work.
+`inspect` does not resume pending work. `main-inbox [--json]` requires a daemon
+and does not take `--project`.
 
 Run `vp run ready` to build, check, and test the workspace. A build is not
 required before starting the CLI or the web dev server.
@@ -97,7 +99,11 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
   Use an absolute directory on the daemon host. Invalid or already registered
   roots return `400`.
 
-See [Main chat](docs/architecture.md#main-chat) for the `/main` endpoints.
+- `GET /main/inbox` — list the main inbox, including each item's originating project.
+  It is read-only; incoming messages do not start a run and are available to
+  process on the next main-chat turn.
+
+See [Main chat](docs/architecture.md#main-chat) for the other `/main` endpoints.
 
 Project runtime routes are relative to `/projects/<projectId>`. Unknown projects
 return `404`; there are no unprefixed runtime routes.

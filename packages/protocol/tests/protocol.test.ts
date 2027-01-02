@@ -182,9 +182,13 @@ describe("inbox wire schemas", () => {
       body: "It flickers",
       creationKey: "icon",
     };
-    expect(parseWire(CreateInboxItemRequestSchema, { ...input, status: "accepted" })).toEqual(
-      input,
-    );
+    expect(
+      parseWire(CreateInboxItemRequestSchema, {
+        ...input,
+        status: "accepted",
+        projectId: "06ab83c8-f000-4646-855b-4cdf4189b904",
+      }),
+    ).toEqual(input);
     expect(safeParseWire(CreateInboxItemRequestSchema, { ...input, title: "  " }).success).toBe(
       false,
     );
@@ -238,6 +242,38 @@ describe("inbox wire schemas", () => {
       safeParseWire(CreateInboxItemResponseSchema, { ...reply, relatedId: "inbox-invalid" })
         .success,
     ).toBe(false);
+  });
+
+  it("validates routing metadata and related IDs for the intended recipient", () => {
+    const projectId = "06ab83c8-f000-4646-855b-4cdf4189b904";
+    const relatedId = `inbox-${projectId}`;
+    for (const type of INBOX_ITEM_TYPES) {
+      const record = { ...proposal, type, status: "open" };
+      const main = type === "question" || type === "notice";
+      const routed = { ...record, projectId, relatedId };
+      const result = safeParseWire(ListInboxResponseSchema, [routed]);
+      if (main) {
+        expect(result.success && result.data).toEqual([routed]);
+        expect(
+          safeParseWire(ListInboxResponseSchema, [{ ...routed, relatedId: undefined }]).success,
+        ).toBe(true);
+      } else {
+        expect(result.success).toBe(false);
+        expect(safeParseWire(ListInboxResponseSchema, [{ ...record, projectId }]).success).toBe(
+          false,
+        );
+      }
+      expect(safeParseWire(ListInboxResponseSchema, [{ ...record, relatedId }]).success).toBe(
+        type === "instruction",
+      );
+    }
+    const notice = { ...proposal, type: "notice", status: "open", projectId, relatedId };
+    for (const invalid of [
+      { ...notice, projectId: "not-a-uuid" },
+      { ...notice, relatedId: projectId },
+    ]) {
+      expect(safeParseWire(ListInboxResponseSchema, [invalid]).success).toBe(false);
+    }
   });
 
   it("derives proposal completion from the current statuses of all linked tasks", () => {

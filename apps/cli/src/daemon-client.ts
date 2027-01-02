@@ -44,6 +44,7 @@ export function createDaemonClient(value: string) {
     runMain(prompt: string, requestId?: string) {
       return run("main", prompt, requestId);
     },
+    listMainInbox: () => listInbox("main"),
     forProject(projectId: string): TxtbxClient {
       const path = `projects/${encodeURIComponent(projectId)}`;
       return {
@@ -51,12 +52,16 @@ export function createDaemonClient(value: string) {
         abort: () => request(`${path}/abort`, {}),
         inspect: () => request(`${path}/snapshot`),
         listTasks: () => request(`${path}/tasks`),
-        listInbox: async () => parseWire(ListInboxResponseSchema, await request(`${path}/inbox`)),
+        listInbox: () => listInbox(path),
         invoke: (surfaceId, tool, args) =>
           request(`${path}/invoke`, { surfaceId, tool, args } satisfies InvokeRequest),
       };
     },
   };
+
+  async function listInbox(path: string) {
+    return parseWire(ListInboxResponseSchema, await request(`${path}/inbox`));
+  }
 
   function run(path: string, prompt: string, requestId?: string): Promise<TxtbxRunResult> {
     return request(`${path}/run`, { prompt, requestId } satisfies RunRequest);

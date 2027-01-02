@@ -74,8 +74,14 @@ read task and work records with `list_tasks` and `list_works`, each targeting a
 registered `projectId` without changing its ledger or submitting prompts. Main
 chat cannot mutate tasks, delegate, run file or shell operations, or publish
 surfaces. The target project's orchestrator receives the normal ID-only notice
-for deliveries and owns any execution. Project notices are not forwarded to
-main chat.
+for deliveries and owns any execution.
+
+Host code can passively deliver questions and notices to main. Delivery records
+an item with the originating project ID and publishes a timeline upsert without
+submitting or queuing a Pi prompt. Main can read its own inbox with `list_inbox`
+and mark a notice done with `mark_inbox_item_done`; closing a question requires
+a linked instruction in the originating project. Project tools are not yet
+wired to deliver to main or create reply links.
 
 The conversation uses `main.sqlite` in the daemon state directory, which is
 also its cwd. The daemon opens it on first use if it is new and reopens an
@@ -92,11 +98,11 @@ inbox item from main chat uses its durable tool task ID in a separate
 creation-key namespace in the target database. Replay returns the current
 item without admitting another notice.
 
-`GET /main/snapshot`, `POST /main/run`, `POST /main/abort`, and
-`GET /main/events` use the project conversation payloads, write protections,
-and SSE cursor rules. The URL identifies the conversation scope, not the
-payload: the main-chat ledger and surface index are empty, just as they can
-be for a project. `workerModel` in `/main/snapshot` is a compatibility field;
+`GET /main/snapshot`, `GET /main/inbox`, `POST /main/run`, `POST /main/abort`,
+and `GET /main/events` use the project conversation payloads, write protections,
+and SSE cursor rules. The main ledger in `main.sqlite` stores its inbox;
+main has no tasks, works, approvals, or surfaces. `workerModel` in
+`/main/snapshot` is a compatibility field;
 main chat has no worker provider. Aborting main chat prevents a pending
 handoff or registration from committing, but does not undo one that has
 already committed or cancel project work. There are no project-only routes
@@ -104,7 +110,8 @@ or separate timeline paging endpoint under `/main`.
 
 `txtbx main --daemon-url <url> <prompt>` submits a prompt without selecting
 a project. It also accepts `TXTBX_DAEMON_URL`, `--json`, and `--request-id`.
-There is no local main-chat mode.
+`txtbx main-inbox --daemon-url <url> [--json]` reads the same inbox shown above
+the main-chat timeline. There is no local main-chat mode.
 
 ## Timeline delivery
 

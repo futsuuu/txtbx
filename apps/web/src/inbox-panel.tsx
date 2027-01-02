@@ -7,6 +7,38 @@ import {
 import type { CreateInboxItemRequest, InboxItem, InboxItemType, TaskRecord } from "@txtbx/protocol";
 import { createSignal, For, Show } from "solid-js";
 import { errorMessage, post } from "./api.ts";
+import { projectHref } from "./projects.tsx";
+
+export function InboxList(props: {
+  items: ReadonlyArray<InboxItem>;
+  tasks?: ReadonlyMap<string, TaskRecord>;
+}) {
+  return (
+    <ul>
+      <For each={props.items} keyed>
+        {(item) => (
+          <li class="plain">
+            {item.title} — {item.type}/{item.status}
+            <Show when={props.tasks && isProposalComplete(item, props.tasks.values())}>
+              {" "}
+              (complete)
+            </Show>
+            <Show when={item.projectId}>
+              {(id) => (
+                <div>
+                  Project: <a href={projectHref(id())}>{id()}</a>
+                </div>
+              )}
+            </Show>
+            <Show when={item.body}>{(text) => <div>{text()}</div>}</Show>
+            <Show when={item.statusReason}>{(reason) => <div>{reason()}</div>}</Show>
+            <Show when={item.relatedId}>{(id) => <div>Related item: {id()}</div>}</Show>
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+}
 
 export function InboxPanel(props: {
   projectPath: string;
@@ -61,19 +93,7 @@ export function InboxPanel(props: {
     <section aria-labelledby="inbox-heading" hidden={props.hidden}>
       <h2 id="inbox-heading">Inbox</h2>
       <Show when={props.inbox.size > 0} fallback={<p>Inbox is empty.</p>}>
-        <ul>
-          <For each={[...props.inbox.values()]} keyed>
-            {(item) => (
-              <li class="plain">
-                {item.title} — {item.type}/{item.status}
-                <Show when={isProposalComplete(item, props.tasks.values())}> (complete)</Show>
-                <Show when={item.body}>{(text) => <div>{text()}</div>}</Show>
-                <Show when={item.statusReason}>{(reason) => <div>{reason()}</div>}</Show>
-                <Show when={item.relatedId}>{(id) => <div>Related item: {id()}</div>}</Show>
-              </li>
-            )}
-          </For>
-        </ul>
+        <InboxList items={[...props.inbox.values()]} tasks={props.tasks} />
       </Show>
       <form
         onSubmit={(event) => {

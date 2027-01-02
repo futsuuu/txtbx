@@ -42,6 +42,7 @@ import type {
   MainChatProjects,
   TimelineLog,
   TxtbxConversation,
+  TxtbxMainChatRuntime,
   TxtbxRuntime,
 } from "@txtbx/runtime-pi";
 import { AuthServiceError } from "./auth-service.ts";
@@ -85,7 +86,7 @@ export async function startDaemon({
 }: {
   stateDirectory: string;
   openRuntime: (project: ProjectRecord, databasePath: string) => Promise<TxtbxRuntime>;
-  openMainChat: (databasePath: string, projects: MainChatProjects) => Promise<TxtbxConversation>;
+  openMainChat: (databasePath: string, projects: MainChatProjects) => Promise<TxtbxMainChatRuntime>;
   openAuth?: () => AuthService | Promise<AuthService>;
   host?: string;
   port?: number;
@@ -93,7 +94,7 @@ export async function startDaemon({
 }): Promise<{ url: string; loopback: boolean; close: () => Promise<void> }> {
   const registry = await openProjectRegistry(stateDirectory);
   const mainDatabase = join(registry.stateDirectory, "main.sqlite");
-  let mainRuntime: Promise<TxtbxConversation> | undefined;
+  let mainRuntime: Promise<TxtbxMainChatRuntime> | undefined;
   const runtimes = new Map<string, Promise<TxtbxRuntime>>();
   const streams = new Set<ServerResponse>();
   let closing: Promise<void> | undefined;
@@ -199,7 +200,7 @@ export async function startDaemon({
     return opening;
   }
 
-  function mainRuntimeFor(): Promise<TxtbxConversation> {
+  function mainRuntimeFor(): Promise<TxtbxMainChatRuntime> {
     return (mainRuntime ??= openMainChat(mainDatabase, {
       listProjects: registry.list,
       createProject: (input, signal) => registry.create(input, signal),
@@ -384,9 +385,6 @@ export async function startDaemon({
       if (path === "/tasks") {
         return { body: await (await runtimeFor(project)).listTasks() };
       }
-      if (path === "/inbox") {
-        return { body: await (await runtimeFor(project)).listInbox() };
-      }
       const [, encodedWorkId, kind] = /^\/works\/([^/]+)\/(events|timeline)$/.exec(path) ?? [];
       if (encodedWorkId !== undefined && kind === "events") {
         await openEventStream(request, response, query, async () => ({
@@ -422,6 +420,9 @@ export async function startDaemon({
     if (request.method === "GET") {
       if (path === "/snapshot") {
         return { body: await (await open()).inspect() };
+      }
+      if (path === "/inbox") {
+        return { body: await (await open()).listInbox() };
       }
       if (path === "/events") {
         await openEventStream(request, response, query, async () => {

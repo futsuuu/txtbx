@@ -309,6 +309,7 @@ export function decideCapability(
       "txtbx.project.create",
       "txtbx.inbox.list",
       "txtbx.inbox.send_to_project",
+      "txtbx.inbox.send_to_main",
       "txtbx.inbox.update",
       "txtbx.task.create",
       "txtbx.task.update",

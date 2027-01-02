@@ -1,32 +1,72 @@
 import { randomUUID } from "node:crypto";
 import type { Conversation, ConversationId, Tx } from "@earendil-works/pi-durable";
 import { TxtbxValidationError } from "@txtbx/core";
-import { InboxItemSchema, InboxItemTypeSchema } from "@txtbx/protocol";
+import { InboxItemSchema } from "@txtbx/protocol";
 import type { CreateInboxItemRequest, InboxItem, InboxItemStatus } from "@txtbx/protocol";
 import { InboxCreationKeysDoc, LedgerDoc } from "./documents.ts";
 import { appendTimeline } from "./timeline.ts";
 
 export class InboxCreationConflictError extends Error {
   constructor() {
-    super("creationKey already used with a different type, title, or body");
+    super("creationKey already used with different inbox item content");
   }
 }
 
+export type MainInboxDelivery = Pick<InboxItem, "title" | "body" | "relatedId"> & {
+  readonly type: "question" | "notice";
+  /** Sender-local idempotency key; the recipient scopes it to the project. */
+  readonly creationKey: string;
+};
+
+type InboxDelivery =
+  | {
+      kind: "project";
+      root: Conversation;
+      input: Pick<CreateInboxItemRequest, "type" | "title" | "body">;
+      creationKey?: string | undefined;
+    }
+  | { kind: "main"; root: Conversation; projectId: string; input: MainInboxDelivery };
+
 export async function createInboxItem(
   tx: Tx,
-  root: Conversation,
-  input: Pick<CreateInboxItemRequest, "type" | "title" | "body">,
+  delivery: InboxDelivery,
   now: Date,
-  creationKey?: string,
 ): Promise<InboxItem> {
-  const title = input.title.trim();
-  const { type, body } = input;
-  if (!InboxItemTypeSchema.safeParse(type).success) {
-    throw new TxtbxValidationError(["unsupported inbox item type"]);
+  const { root, input } = delivery;
+  const { type, title, body } = input;
+  const timestamp = now.toISOString();
+  let creationKey: string | undefined;
+  if (delivery.kind === "main") {
+    if (typeof delivery.projectId !== "string") {
+      throw new TxtbxValidationError(["main inbox delivery requires a project ID"]);
+    }
+    if (
+      typeof delivery.input.creationKey !== "string" ||
+      delivery.input.creationKey.trim() === ""
+    ) {
+      throw new TxtbxValidationError(["main inbox delivery requires a nonblank creation key"]);
+    }
+    creationKey = `project-tool:${delivery.projectId}:${delivery.input.creationKey}`;
+  } else {
+    creationKey = delivery.creationKey;
   }
-  if (title.length === 0) {
-    throw new TxtbxValidationError(["inbox item title must not be empty"]);
+  const parsed = InboxItemSchema.safeParse({
+    id: `inbox-${randomUUID()}`,
+    type,
+    title: typeof title === "string" ? title.trim() : title,
+    ...(body === undefined ? {} : { body }),
+    ...(delivery.kind === "main" ? { projectId: delivery.projectId } : {}),
+    ...(delivery.kind === "main" && delivery.input.relatedId !== undefined
+      ? { relatedId: delivery.input.relatedId }
+      : {}),
+    status: "open",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  });
+  if (!parsed.success) {
+    throw new TxtbxValidationError(parsed.error.issues.map(({ message }) => message));
   }
+  const record = parsed.data;
   const ledger = await tx.doc(LedgerDoc, root.id);
   const creationKeys =
     creationKey === undefined ? undefined : await tx.doc(InboxCreationKeysDoc, root.id);
@@ -43,28 +83,26 @@ export async function createInboxItem(
     if (existing === undefined) {
       throw new Error(`missing inbox item for creation key: ${existingId}`);
     }
-    if (type !== existing.type || title !== existing.title || body !== existing.body) {
+    if (
+      record.type !== existing.type ||
+      record.title !== existing.title ||
+      record.body !== existing.body ||
+      record.relatedId !== existing.relatedId ||
+      record.projectId !== existing.projectId
+    ) {
       throw new InboxCreationConflictError();
     }
     return { ...existing };
   }
-  const timestamp = now.toISOString();
-  const record: InboxItem = {
-    id: `inbox-${randomUUID()}`,
-    type,
-    title,
-    ...(body === undefined ? {} : { body }),
-    status: "open",
-    createdAt: timestamp,
-    updatedAt: timestamp,
-  };
-  // Admit before table writes. A busy root queues the notice without waiting for its turn.
-  await root.admit(tx, {
-    type: "input",
-    whenBusy: "followUp",
-    content: `New txtbx inbox item: ${record.id}. Use list_inbox to read it.`,
-    entry: { kind: "txtbx.inbox-item-created", data: { inboxItemId: record.id } },
-  });
+  if (delivery.kind === "project") {
+    // Admit before table writes. A busy root queues the notice without waiting for its turn.
+    await root.admit(tx, {
+      type: "input",
+      whenBusy: "followUp",
+      content: `New txtbx inbox item: ${record.id}. Use list_inbox to read it.`,
+      entry: { kind: "txtbx.inbox-item-created", data: { inboxItemId: record.id } },
+    });
+  }
   ledger.inbox[record.id] = record;
   if (creationKey !== undefined && creationKeys !== undefined) {
     creationKeys[creationKey] = record.id;
@@ -78,6 +116,19 @@ export async function listInboxItems(tx: Tx, conversationId: ConversationId) {
   return Object.values(inbox).map((item) => ({ ...item }));
 }
 
+export async function readInboxItem(tx: Tx, conversationId: ConversationId, id: string) {
+  const { inbox } = await tx.doc(LedgerDoc, conversationId);
+  return { ...requireInboxItem(inbox, id) };
+}
+
+function requireInboxItem(inbox: Record<string, InboxItem>, id: string): InboxItem {
+  const item = Object.hasOwn(inbox, id) ? inbox[id] : undefined;
+  if (item === undefined) {
+    throw new TxtbxValidationError([`unknown inbox item: ${id}`]);
+  }
+  return item;
+}
+
 export async function updateInboxItem(
   tx: Tx,
   conversationId: ConversationId,
@@ -86,10 +137,7 @@ export async function updateInboxItem(
   now: Date,
 ): Promise<InboxItem> {
   const { inbox, tasks } = await tx.doc(LedgerDoc, conversationId);
-  const previous = Object.hasOwn(inbox, id) ? inbox[id] : undefined;
-  if (previous === undefined) {
-    throw new TxtbxValidationError([`unknown inbox item: ${id}`]);
-  }
+  const previous = requireInboxItem(inbox, id);
   const { statusReason: previousReason, ...item } = previous;
   if (status === item.status && statusReason === previousReason) {
     return { ...previous };

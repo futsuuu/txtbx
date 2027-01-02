@@ -44,6 +44,7 @@ type Options = {
     | "invoke"
     | "tasks"
     | "inbox"
+    | "main-inbox"
     | "projects"
     | "project-add"
     | "daemon"
@@ -97,14 +98,19 @@ async function main(argv: Array<string>): Promise<number> {
   }
 
   const daemonUrl = options.daemonUrl ?? process.env.TXTBX_DAEMON_URL;
-  if (options.command === "main") {
+  if (options.command === "main" || options.command === "main-inbox") {
     if (daemonUrl === undefined) {
-      throw new UsageError("main requires --daemon-url or TXTBX_DAEMON_URL");
+      throw new UsageError(`${options.command} requires --daemon-url or TXTBX_DAEMON_URL`);
     }
     if (options.projectId !== undefined) {
-      throw new UsageError("main does not take --project");
+      throw new UsageError(`${options.command} does not take --project`);
     }
-    const result = await createDaemonClient(daemonUrl).runMain(options.prompt, options.requestId);
+    const client = createDaemonClient(daemonUrl);
+    if (options.command === "main-inbox") {
+      printInbox(await client.listMainInbox(), options.json);
+      return 0;
+    }
+    const result = await client.runMain(options.prompt, options.requestId);
     printRunAnswer(result, options.json);
     return result.status === "done" ? 0 : 1;
   }
@@ -278,12 +284,7 @@ async function runClientCommand(
   }
 
   if (options.command === "inbox") {
-    const items = await client.listInbox();
-    if (options.json) {
-      printJson(items);
-    } else {
-      process.stdout.write(formatInbox(items));
-    }
+    printInbox(await client.listInbox(), options.json);
     return 0;
   }
 
@@ -422,6 +423,7 @@ function parseOptions(argv: Array<string>): Options {
     first === "invoke" ||
     first === "tasks" ||
     first === "inbox" ||
+    first === "main-inbox" ||
     first === "projects" ||
     first === "daemon"
   ) {
@@ -612,16 +614,26 @@ function formatRecords(
   return records.map(({ id, title, status }) => `- ${id}: ${title} (${status})\n`).join("");
 }
 
+function printInbox(items: ReadonlyArray<InboxItem>, json: boolean): void {
+  if (json) {
+    printJson(items);
+  } else {
+    process.stdout.write(formatInbox(items));
+  }
+}
+
 function formatInbox(items: ReadonlyArray<InboxItem>): string {
   if (items.length === 0) {
     return "Inbox is empty.\n";
   }
   return items
     .map(
-      ({ id, type, status, title, body, statusReason }) =>
+      ({ id, type, status, title, body, statusReason, projectId, relatedId }) =>
         `- ${id} [${type}/${status}] ${title}\n` +
+        (projectId === undefined ? "" : indent(`Project: ${projectId}`)) +
         (body === undefined ? "" : indent(body)) +
-        (statusReason === undefined ? "" : indent(`Reason: ${statusReason}`)),
+        (statusReason === undefined ? "" : indent(`Reason: ${statusReason}`)) +
+        (relatedId === undefined ? "" : indent(`Related item: ${relatedId}`)),
     )
     .join("");
 }
@@ -658,6 +670,7 @@ Usage:
   txtbx inspect [options]
   txtbx tasks [options]
   txtbx inbox [options]
+  txtbx main-inbox --daemon-url <url> [--json]
   txtbx invoke --surface <id> --tool <name> [--args '<json>'] [options]
   txtbx projects --daemon-url <url> [--json]
   txtbx project add <name> <root> --daemon-url <url> [--json]

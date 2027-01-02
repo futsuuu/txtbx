@@ -30,7 +30,6 @@ import {
   DEFAULT_CAPABILITY_POLICY,
   toJsonValue,
 } from "@txtbx/core";
-import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type {
   ApprovalRecord,
   CapabilityInvocation,
@@ -68,6 +67,7 @@ import { createMainChatExtension } from "./main-chat.ts";
 import type { MainChatProjects } from "./main-chat.ts";
 import { MAIN_CHAT_INSTRUCTIONS, ORCHESTRATOR_INSTRUCTIONS } from "./prompts.ts";
 import { createInboxItem, listInboxItems } from "./inbox.ts";
+import type { MainInboxDelivery } from "./inbox.ts";
 import { listTaskRecords } from "./tasks.ts";
 import {
   appendTimeline,
@@ -147,7 +147,16 @@ export interface TxtbxConversation {
   waitForIdle(): Promise<void>;
   runState(): Promise<RunState>;
   inspect(): Promise<TxtbxInspection>;
+  listInbox(): Promise<Array<InboxItem>>;
   close(): Promise<void>;
+}
+
+export interface TxtbxMainChatRuntime extends TxtbxConversation {
+  receiveFromProject(
+    projectId: string,
+    input: MainInboxDelivery,
+    signal?: AbortSignal,
+  ): Promise<InboxItem>;
 }
 
 type ProjectOperations = {
@@ -156,7 +165,6 @@ type ProjectOperations = {
   ): Promise<TimelineLog<WorkerTimelineItem, { workId: string }> | undefined>;
   listTasks(): Promise<Array<TaskRecord>>;
   listWorks(): Promise<Array<WorkRecord>>;
-  listInbox(): Promise<Array<InboxItem>>;
   createInboxItem(
     input: CreateInboxItemRequest,
     options?: { readonly source: "main-tool"; readonly signal?: AbortSignal | undefined },
@@ -180,11 +188,11 @@ export async function openTxtbxRuntime(options: TxtbxRuntimeOptions): Promise<Tx
 }
 
 export async function openMainChatRuntime(
-  options: TxtbxConversationOptions,
+  options: TxtbxConversationOptions & { readonly now?: () => Date },
   projects: MainChatProjects,
-): Promise<TxtbxConversation> {
-  const { conversation } = await openRuntime(options, projects);
-  return conversation;
+): Promise<TxtbxMainChatRuntime> {
+  const { conversation, receiveFromProject } = await openRuntime(options, projects);
+  return { ...conversation, receiveFromProject };
 }
 
 async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: MainChatProjects) {
@@ -229,7 +237,10 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
     registry.install(workerExtension);
     registry.install(guardExtension);
   } else {
-    orchestratorExtension = createMainChatExtension(mainChatProjects);
+    orchestratorExtension = createMainChatExtension(mainChatProjects, {
+      rootConversationId: () => rootConversation().id,
+      now,
+    });
   }
   registry.install(orchestratorExtension);
 
@@ -431,16 +442,16 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
   }
 
   function readLedgerAndSurfaces() {
-    if (mainChatProjects !== undefined) {
-      return Promise.resolve({ ledger: structuredClone(EMPTY_LEDGER), surfaces: {} });
-    }
     // Separate snapshots can straddle a pending commit when only one document is cached.
     return root.commit(async (tx) => {
       // Detach the wire values from the transaction drafts.
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion
       const ledger = copyJson(await tx.doc(LedgerDoc, root.id)) as TxtbxLedger;
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-      const surfaces = copyJson(await tx.doc(SurfaceArtifactsDoc, root.id)) as SurfaceArtifacts;
+      const surfaces: SurfaceArtifacts =
+        mainChatProjects === undefined
+          ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+            (copyJson(await tx.doc(SurfaceArtifactsDoc, root.id)) as SurfaceArtifacts)
+          : {};
       return { ledger, surfaces };
     }, context);
   }
@@ -688,6 +699,10 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
       };
     },
 
+    listInbox() {
+      return root.commit((tx) => listInboxItems(tx, root.id), context);
+    },
+
     async close() {
       await harness.close(context);
     },
@@ -706,10 +721,6 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
       return root.commit((tx) => listWorkRecords(tx, root.id), context);
     },
 
-    listInbox() {
-      return root.commit((tx) => listInboxItems(tx, root.id), context);
-    },
-
     createInboxItem(input, creationOptions) {
       const signal = creationOptions?.signal;
       return admit(async () => {
@@ -721,7 +732,11 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
             : `${creationOptions?.source ?? "client"}:${input.creationKey}`;
         return root.commit(
           async (tx) => {
-            const record = await createInboxItem(tx, root, input, now(), creationKey);
+            const record = await createInboxItem(
+              tx,
+              { kind: "project", root, input, creationKey },
+              now(),
+            );
             // Discard the staged record and notice if cancelled before handing the transaction to Pi.
             signal?.throwIfAborted();
             return record;
@@ -824,7 +839,23 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
       }, context);
     },
   };
-  return { conversation, project };
+  const receiveFromProject: TxtbxMainChatRuntime["receiveFromProject"] = async (
+    projectId,
+    input,
+    signal,
+  ) => {
+    signal?.throwIfAborted();
+    return root.commit(
+      async (tx) => {
+        const record = await createInboxItem(tx, { kind: "main", root, projectId, input }, now());
+        signal?.throwIfAborted();
+        return record;
+      },
+      signal === undefined ? context : withAbortSignal(signal, context),
+    );
+  };
+
+  return { conversation, project, receiveFromProject };
 }
 
 async function legacyPrompt(tx: Tx, submission: SubmissionRecord): Promise<string | undefined> {

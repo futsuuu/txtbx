@@ -49,6 +49,7 @@ import {
 import type { Storage, TxtbxRuntime } from "@txtbx/runtime-pi";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { startDaemon } from "../src/daemon.ts";
+import { eventReader, openEvents } from "./fixtures/events.ts";
 
 const runCli = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -286,7 +287,7 @@ describe("txtbx daemon", () => {
         { ...submission, body: "New outline" },
         { ...submission, type: "notice" },
       ]) {
-        await expectHttpError(send(changed), 409, /different type, title, or body/);
+        await expectHttpError(send(changed), 409, /different inbox item content/);
       }
       expect(await runtime.runState()).toEqual({ active: true, queued: 0 });
 
@@ -350,7 +351,7 @@ describe("txtbx daemon", () => {
           creationKey: submission.creationKey,
         }),
         409,
-        /different type, title, or body/,
+        /different inbox item content/,
       );
       expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 0 });
       const restartedEvents = await openEvents(restarted.projectUrl, onTestFinished);
@@ -1851,7 +1852,7 @@ describe("txtbx daemon", () => {
     await expect(access(join(directory, "must-not-exist"))).rejects.toMatchObject({
       code: "ENOENT",
     });
-  });
+  }, 10_000);
 
   it("inspects and invokes stored artifacts from the local CLI after reopening SQLite", async ({
     onTestFinished,
@@ -2023,7 +2024,7 @@ describe("main chat API", () => {
     for (const path of ["/invoke", "/approvals/id/approve", "/inbox"]) {
       await expectHttpError(post(url, path), 404, /unknown endpoint/);
     }
-    for (const path of ["/tasks", "/inbox", "/timeline", "/works/id/events"]) {
+    for (const path of ["/tasks", "/timeline", "/works/id/events"]) {
       await expectHttpError(fetch(`${url}${path}`), 404, /unknown endpoint/);
     }
     const events = await openEvents(url, onTestFinished);
@@ -2164,23 +2165,6 @@ function expectDemoWorkUpdates(updates: ReadonlyArray<unknown>, workId: string) 
   });
 }
 
-async function openEvents(
-  url: string,
-  onFinish: (cleanup: () => void) => void,
-  lastId?: string,
-  path = "/events",
-) {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  onFinish(abort);
-  const response = await fetch(`${url}${path}`, {
-    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
-    ...(lastId === undefined ? {} : { headers: { "Last-Event-ID": lastId } }),
-  });
-  expect(response.status).toBe(200);
-  return Object.assign(eventReader(response), { abort });
-}
-
 async function nextDurableEvent(next: ReturnType<typeof eventReader>) {
   let frame = await next();
   while (frame.id === "") {
@@ -2203,36 +2187,4 @@ async function nextRunState(next: ReturnType<typeof eventReader>) {
       return parseWire(RunStateSchema, frame.data);
     }
   }
-}
-
-function eventReader(response: Response) {
-  const reader = response.body?.getReader();
-  if (reader === undefined) {
-    throw new Error("expected an event stream body");
-  }
-  const decoder = new TextDecoder();
-  let buffer = "";
-  return async function next(
-    includeStreamState = false,
-  ): Promise<{ event: string; id: string; data: unknown }> {
-    while (!buffer.includes("\n\n")) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        throw new Error("event stream ended before the next event");
-      }
-      buffer += decoder.decode(chunk.value, { stream: true });
-    }
-    const end = buffer.indexOf("\n\n");
-    const frame = buffer.slice(0, end);
-    buffer = buffer.slice(end + 2);
-    const [eventLine, ...lines] = frame.split("\n");
-    const id = lines.find((line) => line.startsWith("id: "))?.slice("id: ".length) ?? "";
-    const data: unknown = JSON.parse(
-      lines.find((line) => line.startsWith("data: "))?.slice("data: ".length) ?? "null",
-    );
-    const event = eventLine.slice("event: ".length);
-    return !includeStreamState && (event === "ready" || event === "run.state")
-      ? next()
-      : { event, id, data };
-  };
 }

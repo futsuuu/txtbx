@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import {
   access,
   mkdir,
@@ -12,6 +13,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Message } from "@earendil-works/pi-ai";
@@ -25,7 +28,9 @@ import {
   ProjectRecordSchema,
   InboxItemSchema,
   TaskRecordSchema,
+  TimelineEventSchema,
   TimelinePageSchema,
+  TimelineSnapshotSchema,
   TxtbxInspectionSchema,
   TxtbxRunResultSchema,
 } from "@txtbx/protocol";
@@ -35,10 +40,19 @@ import {
   openNodeSqliteStorage,
   openTxtbxRuntime,
 } from "@txtbx/runtime-pi";
-import type { MainChatProjects, Storage, TxtbxConversation, TxtbxRuntime } from "@txtbx/runtime-pi";
+import type {
+  MainChatProjects,
+  Storage,
+  TxtbxMainChatRuntime,
+  TxtbxRuntime,
+} from "@txtbx/runtime-pi";
 import { expect, it, vi } from "vite-plus/test";
 import type { MockInstance } from "vite-plus/test";
 import { startDaemon } from "../src/daemon.ts";
+import { openEvents } from "./fixtures/events.ts";
+
+const runCli = promisify(execFile);
+const cliPath = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
 vi.mock(import("node:fs/promises"), async (importOriginal) => {
   const fs = await importOriginal();
@@ -292,6 +306,172 @@ it.for(["list_project_inbox", "list_tasks", "list_works", "send_to_project"])(
     });
   },
 );
+
+it("persists passive main delivery and status changes across HTTP, SSE, and SQLite restart", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const original = await start();
+  const root = join(directory, "project");
+  await mkdir(root);
+  const { id: projectId } = await registerProject(original.daemon.url, "Project", root);
+  const url = `${original.daemon.url}/main`;
+  const events = await openEvents(url, onTestFinished);
+  expect(parseWire(TimelineSnapshotSchema, (await events()).data).ledger).toEqual(EMPTY_LEDGER);
+  const runtime = original.getMain();
+  const input = { type: "notice", title: "  Totals verified  ", creationKey: "totals" } as const;
+  const notice = await runtime.receiveFromProject(projectId, input);
+  expect(notice).toMatchObject({ title: "Totals verified", projectId, status: "open" });
+  expect(await nextInboxUpsert(events)).toEqual({
+    type: "inbox.item",
+    itemId: notice.id,
+    record: notice,
+  });
+  expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
+  expect(
+    (await runtime.root.context(BACKGROUND_CONTEXT)).messages.filter(
+      ({ role }) => role !== "system",
+    ),
+  ).toEqual([]);
+
+  const started = latch();
+  const finish = latch();
+  const prompt = "Check my messages";
+  original.main.setResponses([
+    async () => {
+      started.resolve();
+      await finish.promise;
+      return call("list_inbox");
+    },
+    (transcript) => {
+      assert(question !== undefined);
+      expect(JSON.parse(resultText(transcript, "list_inbox"))).toEqual([notice, question]);
+      return call("mark_inbox_item_done", { inboxItemId: question.id });
+    },
+    (transcript) => {
+      expect(resultText(transcript, "mark_inbox_item_done", true)).toContain(
+        "needs a delivered answer",
+      );
+      return call("mark_inbox_item_done", { inboxItemId: notice.id });
+    },
+    (transcript) => {
+      done = parseWire(InboxItemSchema, JSON.parse(resultText(transcript, "mark_inbox_item_done")));
+      expect(done).toMatchObject({ id: notice.id, status: "done" });
+      return call("mark_inbox_item_done", { inboxItemId: notice.id });
+    },
+    (transcript) => {
+      expect(JSON.parse(resultText(transcript, "mark_inbox_item_done"))).toEqual(done);
+      return fauxAssistantMessage("Totals verified. Should we export them?");
+    },
+  ]);
+  let question: ReturnType<typeof InboxItemSchema.parse> | undefined;
+  let done: typeof question;
+  const busy = run(url, { prompt });
+  try {
+    await started.promise;
+    question = await runtime.receiveFromProject(projectId, {
+      type: "question",
+      title: "Export totals?",
+      creationKey: "export-question",
+    });
+    expect(await runtime.runState()).toEqual({ active: true, queued: 0 });
+    expect(await nextInboxUpsert(events)).toEqual({
+      type: "inbox.item",
+      itemId: question.id,
+      record: question,
+    });
+  } finally {
+    finish.resolve();
+  }
+  const result = await busy;
+  assert(question !== undefined && done !== undefined);
+  expect(await nextInboxUpsert(events)).toEqual({
+    type: "inbox.item",
+    itemId: notice.id,
+    record: done,
+  });
+  events.abort();
+  await runtime.waitForIdle();
+  const ledger = { ...EMPTY_LEDGER, inbox: { [notice.id]: done, [question.id]: question } };
+  expect(result).toEqual({
+    status: "done",
+    answer: "Totals verified. Should we export them?",
+    ledger,
+    surfaces: {},
+  });
+  expect(
+    (await runtime.root.context(BACKGROUND_CONTEXT)).messages.filter(({ role }) => role === "user"),
+  ).toMatchObject([{ content: prompt }]);
+  const upserts = (await runtime.timeline.page())?.events
+    .map(({ item }) => item)
+    .filter((item) => item.type === "inbox.item");
+  expect(upserts?.map(({ record }) => record)).toEqual([notice, question, done]);
+  await original.daemon.close();
+
+  const restarted = await start();
+  const reopenedUrl = `${restarted.daemon.url}/main`;
+  const reopenedEvents = await openEvents(reopenedUrl, onTestFinished);
+  const snapshot = await reopenedEvents();
+  expect(snapshot.event).toBe("snapshot");
+  expect(parseWire(TimelineSnapshotSchema, snapshot.data).ledger).toEqual(ledger);
+  reopenedEvents.abort();
+  expect(parseWire(TxtbxInspectionSchema, await getJson(`${reopenedUrl}/snapshot`))).toMatchObject({
+    ledger,
+    surfaces: {},
+  });
+  expect(await getJson(`${reopenedUrl}/inbox`)).toEqual([done, question]);
+  const reopened = restarted.getMain();
+  expect(await reopened.receiveFromProject(projectId, input)).toEqual(done);
+  expect(
+    (await reopened.timeline.page())?.events
+      .map(({ item }) => item)
+      .filter(({ type }) => type === "inbox.item"),
+  ).toEqual(upserts);
+  expect(await reopened.runState()).toEqual({ active: false, queued: 0 });
+});
+
+it("lists the main inbox from the CLI but does not expose inbox mutations over HTTP", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const { daemon, getMain } = await start();
+  const cli = (daemonUrl: string | undefined, ...args: Array<string>) =>
+    runCli(process.execPath, [cliPath, "main-inbox", ...args], {
+      cwd: directory,
+      env: { ...process.env, TXTBX_DAEMON_URL: daemonUrl },
+    });
+  const url = `${daemon.url}/main/inbox`;
+  expect((await post(url, { type: "notice", title: "External" })).status).toBe(404);
+  expect((await cli(undefined, "--daemon-url", daemon.url)).stdout).toBe("Inbox is empty.\n");
+  const root = join(directory, "project");
+  await mkdir(root);
+  const { id: projectId } = await registerProject(daemon.url, "Project", root);
+  const notice = await getMain().receiveFromProject(projectId, {
+    type: "notice",
+    title: "Report",
+    body: "First line\nSecond line",
+    relatedId: "inbox-06ab83c8-f000-4646-855b-4cdf4189b904",
+    creationKey: "report",
+  });
+  for (const method of ["PATCH", "POST"]) {
+    expect(
+      (await fetch(`${url}/${notice.id}`, { method, body: JSON.stringify({ status: "done" }) }))
+        .status,
+    ).toBe(404);
+  }
+  expect((await cli(daemon.url)).stdout).toBe(
+    `- ${notice.id} [notice/open] Report\n  Project: ${projectId}\n  First line\n  Second line\n  Related item: ${notice.relatedId}\n`,
+  );
+  expect(JSON.parse((await cli(daemon.url, "--json")).stdout)).toEqual([notice]);
+  await expect(cli(undefined)).rejects.toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("main-inbox requires --daemon-url"),
+  });
+  await expect(cli(daemon.url, "--project", projectId)).rejects.toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("main-inbox does not take --project"),
+  });
+}, 10_000);
 
 it("recovers a queued main-chat prompt on startup before any HTTP access", async ({
   onTestFinished,
@@ -721,7 +901,7 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
     projectModels.setProvider(worker.provider);
     options.beforeListen?.(main);
     const runtimes = new Map<string, TxtbxRuntime>();
-    let mainRuntime: TxtbxConversation | undefined;
+    let mainRuntime: TxtbxMainChatRuntime | undefined;
     const daemon = await startDaemon({
       stateDirectory,
       port: 0,
@@ -817,6 +997,18 @@ async function getJson(url: string) {
   const response = await fetch(url);
   expect(response.status).toBe(200);
   return parseWire(JsonValueSchema, await response.json());
+}
+
+async function nextInboxUpsert(events: Awaited<ReturnType<typeof openEvents>>) {
+  for (;;) {
+    const frame = await events();
+    if (frame.event === "timeline") {
+      const { item } = parseWire(TimelineEventSchema, frame.data);
+      if (item.type === "inbox.item") {
+        return item;
+      }
+    }
+  }
 }
 
 function latch() {

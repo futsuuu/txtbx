@@ -23,7 +23,8 @@ export function RootItem(props: {
       return (
         <div class="plain">
           <strong>Inbox: </strong>
-          {item.record.title} — {item.record.status}
+          {item.record.type[0].toUpperCase() + item.record.type.slice(1)} — {item.record.title} —{" "}
+          {item.record.status}
         </div>
       );
     case "task":

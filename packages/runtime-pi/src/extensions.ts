@@ -349,10 +349,13 @@ export function createWorkerExtension(options: {
         (tx) =>
           createInboxItem(
             tx,
-            options.rootConversation(),
-            { type: "proposal", title, body },
+            {
+              kind: "project",
+              root: options.rootConversation(),
+              input: { type: "proposal", title, body },
+              creationKey: `worker-tool:${api.taskId}`,
+            },
             options.now(),
-            `worker-tool:${api.taskId}`,
           ),
         context,
       );

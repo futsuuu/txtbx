@@ -26,16 +26,18 @@ export {
   type ApprovalResolution,
   type TxtbxConversation,
   type TxtbxConversationOptions,
+  type TxtbxMainChatRuntime,
   type TxtbxRuntime,
   type TxtbxRuntimeOptions,
 } from "./harness.ts";
 export {
   LIST_PROJECT_INBOX_TOOL,
+  MARK_INBOX_ITEM_DONE_TOOL,
   SEND_TO_PROJECT_TOOL,
   type MainChatProjects,
 } from "./main-chat.ts";
 export { ORCHESTRATOR_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "./prompts.ts";
-export { InboxCreationConflictError } from "./inbox.ts";
+export { InboxCreationConflictError, type MainInboxDelivery } from "./inbox.ts";
 export type { TimelineLog } from "./timeline.ts";
 export {
   PiDurableWorkerProvider,
