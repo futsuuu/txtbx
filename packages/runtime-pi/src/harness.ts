@@ -56,6 +56,7 @@ import type {
   TxtbxLedger,
   TxtbxRunResult,
   WorkerTimelineItem,
+  WorkRecord,
 } from "@txtbx/protocol";
 import { AbortProjectionDoc, LedgerDoc, RunRequestsDoc, SurfaceArtifactsDoc } from "./documents.ts";
 import {
@@ -82,6 +83,7 @@ import {
   WORK_FINISHED_ENTRY,
   WORKER_TASK_KIND,
 } from "./worker-provider.ts";
+import { listWorkRecords } from "./works.ts";
 
 export type TxtbxConversationOptions = {
   readonly storage: Storage;
@@ -153,6 +155,7 @@ type ProjectOperations = {
     workId: string,
   ): Promise<TimelineLog<WorkerTimelineItem, { workId: string }> | undefined>;
   listTasks(): Promise<Array<TaskRecord>>;
+  listWorks(): Promise<Array<WorkRecord>>;
   listInbox(): Promise<Array<InboxItem>>;
   createInboxItem(
     input: CreateInboxItemRequest,
@@ -697,6 +700,10 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
 
     listTasks() {
       return root.commit((tx) => listTaskRecords(tx, root.id), context);
+    },
+
+    listWorks() {
+      return root.commit((tx) => listWorkRecords(tx, root.id), context);
     },
 
     listInbox() {

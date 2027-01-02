@@ -24,11 +24,12 @@ import type {
   WorkRecord,
 } from "@txtbx/protocol";
 import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
-import { LedgerDoc, SurfaceArtifactsDoc, WorkDoc } from "./documents.ts";
+import { SurfaceArtifactsDoc, WorkDoc } from "./documents.ts";
 import { createInboxItem, listInboxItems, updateInboxItem } from "./inbox.ts";
 import { createTaskRecord, listTaskRecords, readTask, updateTaskRecord } from "./tasks.ts";
 import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
+import { listWorkRecords } from "./works.ts";
 
 export const SEND_PROPOSAL_TOOL = "send_proposal";
 export const LIST_INBOX_TOOL = "list_inbox";
@@ -167,10 +168,10 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     replay: "safe",
     execute: async (_arguments, api, context) => {
       assertOrchestratorCapability("txtbx.works.list", options.policy);
-      const records = await api.commit(async (tx) => {
-        const ledger = await tx.doc(LedgerDoc, options.rootConversationId());
-        return copyJson(Object.values(ledger.works));
-      }, context);
+      const records = await api.commit(
+        (tx) => listWorkRecords(tx, options.rootConversationId()),
+        context,
+      );
       return structuredToolResult(records);
     },
   });

@@ -69,10 +69,13 @@ Runtime paths below are relative to `/projects/<projectId>`.
 
 The main chat is the cross-project entry point. It can list and register
 projects, read a project's inbox with `list_project_inbox`, and deliver
-inbox items to it with `send_to_project`. It has no tools for task management,
-delegation, file or shell operations, or publishing surfaces. The target
-project's orchestrator receives the normal ID-only notice and owns any
-execution. Project notices are not forwarded to main chat.
+inbox items to it with `send_to_project`. To answer progress questions, it can
+read task and work records with `list_tasks` and `list_works`, each targeting a
+registered `projectId` without changing its ledger or submitting prompts. Main
+chat cannot mutate tasks, delegate, run file or shell operations, or publish
+surfaces. The target project's orchestrator receives the normal ID-only notice
+for deliveries and owns any execution. Project notices are not forwarded to
+main chat.
 
 The conversation uses `main.sqlite` in the daemon state directory, which is
 also its cwd. The daemon opens it on first use if it is new and reopens an
@@ -83,11 +86,11 @@ its runtime before the projects its tools might still open.
 Main-chat tools use the same registry as `GET /projects` and `POST /projects`.
 Registration checks the canonical root for duplicates and is not replayed
 automatically if interrupted: the model can check the registry before
-retrying. Project inbox tools open the target runtime just as the project API
-does, which can resume that project's background activity. An inbox item from
-main chat uses its durable tool task ID in a separate creation-key namespace
-in the target database. Replay returns the current item without admitting
-another notice.
+retrying. Tools that take a project ID open the target runtime just as the
+project API does, which can resume that project's background activity. An
+inbox item from main chat uses its durable tool task ID in a separate
+creation-key namespace in the target database. Replay returns the current
+item without admitting another notice.
 
 `GET /main/snapshot`, `POST /main/run`, `POST /main/abort`, and
 `GET /main/events` use the project conversation payloads, write protections,

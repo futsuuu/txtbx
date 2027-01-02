@@ -24,6 +24,7 @@ import {
   parseWire,
   ProjectRecordSchema,
   InboxItemSchema,
+  TaskRecordSchema,
   TimelinePageSchema,
   TxtbxInspectionSchema,
   TxtbxRunResultSchema,
@@ -184,7 +185,90 @@ it("returns registry validation and duplicate-root failures as create_project to
   expect(await getJson(`${daemon.url}/projects`)).toEqual([project]);
 });
 
-it.for(["list_project_inbox", "send_to_project"])(
+it("reads real task and work records from only the requested project without changing it", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const { daemon, main, project, worker, getMain, getRuntime } = await start();
+  const root = join(directory, "target");
+  const otherRoot = join(directory, "other");
+  await Promise.all([mkdir(root), mkdir(otherRoot)]);
+  const target = await registerProject(daemon.url, "Target", root);
+  const other = await registerProject(daemon.url, "Other", otherRoot);
+  const targetUrl = `${daemon.url}/projects/${target.id}`;
+
+  project.setResponses([fauxAssistantMessage("Instruction received")]);
+  const response = await post(`${targetUrl}/inbox`, { type: "instruction", title: "Check totals" });
+  expect(response.status).toBe(201);
+  const inboxItem = parseWire(InboxItemSchema, await response.json());
+  const runtime = getRuntime(target.id);
+  await runtime.waitForIdle();
+
+  const report = {
+    status: "completed",
+    summary: "The totals match",
+    evidence: [],
+    artifacts: [],
+    uncertainties: [],
+  };
+  worker.setResponses([fauxAssistantMessage(JSON.stringify(report))]);
+  let taskId = "";
+  project.setResponses([
+    call("create_task", { title: "Verify totals", inboxItemIds: [inboxItem.id] }),
+    (transcript) => {
+      taskId = parseWire(TaskRecordSchema, JSON.parse(resultText(transcript, "create_task"))).id;
+      return call("delegate_worker", { taskId, objective: "Verify totals", capabilities: [] });
+    },
+    fauxAssistantMessage("Verification started"),
+    () => call("update_task", { taskId, status: "done", result: "Totals verified" }),
+    fauxAssistantMessage("Verification complete"),
+  ]);
+  expect(await run(targetUrl, { prompt: "Verify the totals" })).toMatchObject({ status: "done" });
+  await runtime.waitForIdle();
+
+  const { ledger } = await runtime.inspect();
+  const tasks = Object.values(ledger.tasks);
+  const works = Object.values(ledger.works);
+  expect(tasks).toMatchObject([
+    { id: taskId, inboxItemIds: [inboxItem.id], status: "done", result: "Totals verified" },
+  ]);
+  expect(works).toMatchObject([{ work: { taskId }, status: "completed", report }]);
+  const before = await runtime.timeline.page();
+  const beforeMessages = (await runtime.root.context(BACKGROUND_CONTEXT)).messages;
+
+  main.setResponses([
+    listProjectRecords(target.id),
+    (transcript) => {
+      expect(JSON.parse(resultText(transcript, "list_tasks"))).toEqual(tasks);
+      expect(JSON.parse(resultText(transcript, "list_works"))).toEqual(works);
+      return listProjectRecords(other.id);
+    },
+    (transcript) => {
+      expect(JSON.parse(resultText(transcript, "list_tasks"))).toEqual([]);
+      expect(JSON.parse(resultText(transcript, "list_works"))).toEqual([]);
+      return fauxAssistantMessage("Target verified its totals; Other has no records");
+    },
+  ]);
+  const prompt = "Report Target and Other progress";
+  expect(await run(`${daemon.url}/main`, { prompt })).toEqual({
+    status: "done",
+    answer: "Target verified its totals; Other has no records",
+    ledger: EMPTY_LEDGER,
+    surfaces: {},
+  });
+  const mainMessages = (await getMain().root.context(BACKGROUND_CONTEXT)).messages;
+  expect(mainMessages.filter(({ role }) => role === "user")).toMatchObject([{ content: prompt }]);
+  expect((await runtime.inspect()).ledger).toEqual(ledger);
+  expect(await runtime.timeline.page()).toEqual(before);
+  expect((await runtime.root.context(BACKGROUND_CONTEXT)).messages).toEqual(beforeMessages);
+  expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
+  const untouched = getRuntime(other.id);
+  expect((await untouched.inspect()).ledger).toEqual(EMPTY_LEDGER);
+  expect((await untouched.timeline.page())?.events).toEqual([]);
+  expect(await untouched.runState()).toEqual({ active: false, queued: 0 });
+});
+
+it.for(["list_project_inbox", "list_tasks", "list_works", "send_to_project"])(
   "returns an unknown project as a %s tool error",
   async (tool, { onTestFinished }) => {
     const { start } = await mainChatFixture(onTestFinished);
@@ -193,9 +277,9 @@ it.for(["list_project_inbox", "send_to_project"])(
     main.setResponses([
       call(
         tool,
-        tool === "list_project_inbox"
-          ? { projectId }
-          : { projectId, type: "proposal", title: "No target" },
+        tool === "send_to_project"
+          ? { projectId, type: "proposal", title: "No target" }
+          : { projectId },
       ),
       (transcript) => {
         expect(resultText(transcript, tool, true)).toContain(`unknown project: ${projectId}`);
@@ -625,10 +709,16 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
       provider: DEMO_MODEL.provider,
       models: [{ id: DEMO_MODEL.modelId, name: "Project" }],
     });
+    const workerModel = { provider: "faux-worker", modelId: "test" };
+    const worker = fauxProvider({
+      provider: workerModel.provider,
+      models: [{ id: workerModel.modelId, name: "Worker" }],
+    });
     const mainModels = createModels();
     mainModels.setProvider(main.provider);
     const projectModels = createModels();
     projectModels.setProvider(project.provider);
+    projectModels.setProvider(worker.provider);
     options.beforeListen?.(main);
     const runtimes = new Map<string, TxtbxRuntime>();
     let mainRuntime: TxtbxConversation | undefined;
@@ -643,6 +733,7 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
           cwd: record.root,
           models: projectModels,
           orchestratorModel: DEMO_MODEL,
+          workerModel,
           resume: "on_run",
         });
         runtimes.set(record.id, runtime);
@@ -663,7 +754,7 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
       },
     });
     onFinish(daemon.close);
-    return { daemon, main, project, getMain, getRuntime };
+    return { daemon, main, project, worker, getMain, getRuntime };
 
     function getMain() {
       assert(mainRuntime !== undefined, "main chat runtime was not opened");
@@ -680,6 +771,13 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
 
 function call(name: string, args: Parameters<typeof fauxToolCall>[1] = {}) {
   return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+}
+
+function listProjectRecords(projectId: string) {
+  return fauxAssistantMessage(
+    [fauxToolCall("list_tasks", { projectId }), fauxToolCall("list_works", { projectId })],
+    { stopReason: "toolUse" },
+  );
 }
 
 function resultText(

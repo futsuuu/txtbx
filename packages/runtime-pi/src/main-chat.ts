@@ -5,9 +5,16 @@ import type {
   CreateInboxItemRequest,
   ProjectRecord,
   InboxItem,
+  TaskRecord,
+  WorkRecord,
 } from "@txtbx/protocol";
 import { INBOX_ITEM_TYPES } from "@txtbx/protocol";
-import { assertOrchestratorCapability, structuredToolResult } from "./extensions.ts";
+import {
+  assertOrchestratorCapability,
+  LIST_TASKS_TOOL,
+  LIST_WORKS_TOOL,
+  structuredToolResult,
+} from "./extensions.ts";
 
 export const LIST_PROJECTS_TOOL = "list_projects";
 export const CREATE_PROJECT_TOOL = "create_project";
@@ -21,6 +28,8 @@ export interface MainChatProjects {
     signal: AbortSignal | undefined,
   ): Promise<ProjectRecord>;
   listProjectInbox(projectId: string): Promise<Array<InboxItem>>;
+  listTasks(projectId: string): Promise<Array<TaskRecord>>;
+  listWorks(projectId: string): Promise<Array<WorkRecord>>;
   /** Commit an inbox item and its notice once per tool task in the target project. */
   sendToProject(
     projectId: string,
@@ -88,8 +97,32 @@ export function createMainChatExtension(projects: MainChatProjects) {
       );
     },
   });
+  const listTasks = defineTool({
+    name: LIST_TASKS_TOOL,
+    description:
+      "Read-only: list task records for the registered project identified by projectId, including inbox links, statuses, and results.",
+    parameters: obj({ projectId: str() }),
+    structuredOutputSchema: unsafe<Array<TaskRecord>>(),
+    replay: "safe",
+    execute: async ({ projectId }) => {
+      assertOrchestratorCapability("txtbx.tasks.list");
+      return structuredToolResult(await projects.listTasks(projectId));
+    },
+  });
+  const listWorks = defineTool({
+    name: LIST_WORKS_TOOL,
+    description:
+      "Read-only: list work records for the registered project identified by projectId, including statuses, optional task IDs, and worker reports.",
+    parameters: obj({ projectId: str() }),
+    structuredOutputSchema: unsafe<Array<WorkRecord>>(),
+    replay: "safe",
+    execute: async ({ projectId }) => {
+      assertOrchestratorCapability("txtbx.works.list");
+      return structuredToolResult(await projects.listWorks(projectId));
+    },
+  });
   return defineExtension({
     name: "txtbx-main-chat",
-    tools: [listProjects, createProject, listProjectInbox, sendToProject],
+    tools: [listProjects, createProject, listProjectInbox, sendToProject, listTasks, listWorks],
   });
 }

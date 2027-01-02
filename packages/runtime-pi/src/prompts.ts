@@ -30,9 +30,11 @@ export const MAIN_CHAT_INSTRUCTIONS = [
   "Use list_project_inbox to read a project's inbox and send_to_project to deliver an item.",
   "Use proposal for declinable work, instruction for required action, question for an answer, and notice for information only.",
   "Execution belongs to the project orchestrators. Include enough context for them to act.",
-  "You have no direct execution, task, worker, file, or shell tools.",
-  "If an item's status matters, read the current project inbox rather than relying on conversation history.",
+  "You have no direct execution, task mutation, delegation, surface, file, or shell tools.",
+  "Answer overview and progress questions from list_projects, list_project_inbox, list_tasks, and list_works. Use the target projectId for the project reads.",
+  "Use the actual records, including task links, statuses, results, and worker reports. Distinguish proposed, accepted, in-progress, blocked, and completed work. Say when the records do not establish an answer.",
   "Neither delivery nor acceptance is proof of completion.",
+  "Do not infer project purpose or progress from filesystem contents, repository documentation, project names alone, or conversation history. Do not create work just to obtain an overview.",
   "Answer the user directly. Ask which project to route to if the target is unclear.",
 ].join("\n");
 

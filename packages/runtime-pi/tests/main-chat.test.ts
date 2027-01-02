@@ -4,7 +4,7 @@ import { EMPTY_LEDGER } from "@txtbx/protocol";
 import { expect, it } from "vite-plus/test";
 import { createMemoryStorage, DEMO_MODEL, openMainChatRuntime } from "../src/index.ts";
 
-it("exposes only the four routing tools and cannot dispatch project execution tools", async ({
+it("exposes only routing and read tools and cannot dispatch project execution tools", async ({
   onTestFinished,
 }) => {
   const faux = fauxProvider({
@@ -21,6 +21,8 @@ it("exposes only the four routing tools and cannot dispatch project execution to
         throw new Error("unexpected project creation");
       },
       listProjectInbox: async () => [],
+      listTasks: async () => [],
+      listWorks: async () => [],
       async sendToProject() {
         throw new Error("unexpected proposal delivery");
       },
@@ -28,7 +30,14 @@ it("exposes only the four routing tools and cannot dispatch project execution to
   );
   onTestFinished(() => runtime.close());
 
-  const unavailable = ["delegate_worker", "create_task", "publish_surface", "read", "bash"];
+  const unavailable = [
+    "delegate_worker",
+    "create_task",
+    "update_task",
+    "publish_surface",
+    "read",
+    "bash",
+  ];
   faux.setResponses([
     ({ messages }) => {
       const tools = messages.flatMap((message) =>
@@ -38,6 +47,8 @@ it("exposes only the four routing tools and cannot dispatch project execution to
         "create_project",
         "list_project_inbox",
         "list_projects",
+        "list_tasks",
+        "list_works",
         "send_to_project",
       ]);
       return fauxAssistantMessage(
