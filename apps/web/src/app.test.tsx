@@ -9,7 +9,7 @@ import type {
 import { OPENUI_SURFACE_FORMAT, OPENUI_SURFACE_VERSION } from "@txtbx/surface-openui";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { button, enterValue, findButton, mount } from "../tests/dom.ts";
+import { button, enterValue, findButton, mount, navigateTo } from "../tests/dom.ts";
 import { Source } from "../tests/event-source.ts";
 import { firstProject, projectPath, secondProject } from "../tests/projects.ts";
 import { App } from "./app.tsx";
@@ -366,8 +366,7 @@ test("switches projects without carrying over worker streams, ledger records, or
   flush();
   const worker = Source.connections[1];
 
-  history.pushState(null, "", `/projects/${secondProject.id}`);
-  window.dispatchEvent(new PopStateEvent("popstate"));
+  navigateTo(`/projects/${secondProject.id}`);
   await waitForStreams(3);
   expect(first.closed).toBe(true);
   expect(worker.closed).toBe(true);
@@ -376,6 +375,43 @@ test("switches projects without carrying over worker streams, ledger records, or
   expect(container.textContent).not.toContain(task.title);
   expect(container.textContent).not.toContain(request.title);
   expect(container.querySelector('[aria-label="Worker timeline"]')).toBeNull();
+});
+
+test("keeps failed prompt submissions isolated by project and can discard a retry", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error("Connection lost"));
+  vi.stubGlobal("fetch", fetch);
+  const container = await mountWorkspace();
+  const prompt = () => container.querySelector<HTMLTextAreaElement>("#prompt")!;
+  connectProject(Source.connections[0]);
+  enterValue(prompt(), "First project prompt");
+  button(container, "Send").click();
+  await vi.waitFor(() => expect(button(container, "Retry send").disabled).toBe(false));
+
+  navigateTo(`/projects/${secondProject.id}`);
+  await waitForStreams(2);
+  connectProject(Source.connections[1]);
+  expect(prompt().value).toBe("");
+  expect(findButton(container, "Retry send")).toBeUndefined();
+  enterValue(prompt(), "Second project draft");
+
+  navigateTo(projectPath);
+  await waitForStreams(3);
+  connectProject(Source.connections[2]);
+  expect(prompt().value).toBe("First project prompt");
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Connection lost");
+  button(container, "Discard retry").click();
+  flush();
+  expect(prompt().value).toBe("");
+  expect(prompt().readOnly).toBe(false);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+
+  enterValue(prompt(), "First project prompt");
+  button(container, "Send").click();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    `/api${projectPath}/run`,
+    `/api${projectPath}/run`,
+  ]);
+  expect(fetch.mock.calls[1][1]?.body).not.toBe(fetch.mock.calls[0][1]?.body);
 });
 
 test("renders the fallback for unmatched URLs without opening a stream", () => {
@@ -473,6 +509,19 @@ function waitForStreams(count: number) {
     flush();
     expect(Source.connections).toHaveLength(count);
   });
+}
+
+function connectProject(stream: Source) {
+  stream.frame("snapshot", "root:1", {
+    cursor: cursor(1),
+    reset: false,
+    partial: null,
+    ledger: EMPTY_LEDGER,
+    timeline: timeline([]),
+  });
+  stream.frame("run.state", "", { active: false, queued: 0 });
+  stream.frame("ready", "", cursor(1));
+  flush();
 }
 
 function surfaceItem(id: string, text: string): TimelineItem {

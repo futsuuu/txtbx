@@ -1,5 +1,6 @@
 import { createRouter, useLocation, useMatch } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
+import { ComposerScope } from "./composer.tsx";
 import { MainChat } from "./main-chat.tsx";
 import { Project } from "./project.tsx";
 import { Projects } from "./projects.tsx";
@@ -16,7 +17,11 @@ const Router = createRouter({
 });
 
 export function App() {
-  return <Router>{(props) => <Shell>{props.children}</Shell>}</Router>;
+  return (
+    <ComposerScope>
+      <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
+    </ComposerScope>
+  );
 }
 
 function Shell(props: { children: JSX.Element }) {

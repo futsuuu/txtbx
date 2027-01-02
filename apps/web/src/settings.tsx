@@ -154,6 +154,9 @@ function ProviderSettings(props: { provider: ProviderAuthStatus; refresh: () => 
   );
 
   function acceptSession(next: LoginSession) {
+    if (next.status === "completed") {
+      setActionError("");
+    }
     setSession(next);
     if (next.status !== "pending") {
       void props.refresh();

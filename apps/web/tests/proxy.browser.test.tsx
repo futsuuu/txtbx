@@ -28,6 +28,8 @@ test("the browser blocks cross-origin reads of proxied snapshot and SSE response
 
 test("runs and aborts main chat over the proxy while rendering native SSE", async () => {
   mount(() => <App />);
+  await page.getByRole("link", { name: "Projects" }).click();
+  await expect.element(page.getByRole("link", { name: "First" })).toBeVisible();
   await page.getByRole("link", { name: "Main", exact: true }).click();
   await expect.element(page.getByRole("heading", { name: "Main chat" })).toBeVisible();
   await expect.element(page.getByText("Model: fixture/chat")).toBeVisible();
@@ -42,6 +44,14 @@ test("runs and aborts main chat over the proxy while rendering native SSE", asyn
   await expect.element(page.getByText("Run aborted")).toBeVisible();
   await expect.element(page.getByText("Main streaming")).not.toBeInTheDocument();
   await expect.element(prompt).toHaveValue("");
+});
+
+test("shows not found for a stale project bookmark over the proxy", async () => {
+  history.replaceState(null, "", "/projects/missing");
+  mount(() => <App />);
+  await expect.element(page.getByText("Project not found.")).toBeVisible();
+  await expect.element(page.getByText("Reconnecting…")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("textbox", { name: "Prompt" })).not.toBeInTheDocument();
 });
 
 test("preserves POST authority and resumes native SSE from the last applied cursor", async () => {

@@ -1,6 +1,46 @@
 import { TxtbxAbortResultSchema, TxtbxRunResultSchema } from "@txtbx/protocol";
-import { createSignal, Show } from "solid-js";
+import { createContext, createSignal, Show, useContext } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { errorMessage, post } from "./api.ts";
+
+type Submission = { prompt: string; requestId: string };
+type PendingSubmission = { request: Submission } & (
+  | { status: "sending" }
+  | { status: "failed"; error: string }
+);
+
+const Submissions = createContext<{
+  get: (path: string) => PendingSubmission | undefined;
+  peek: (path: string) => PendingSubmission | undefined;
+  set: (path: string, pending: PendingSubmission | undefined) => void;
+}>();
+
+export function ComposerScope(props: { children: JSX.Element }) {
+  // Keep only submitted prompts, including sends still awaiting a response.
+  let current = new Map<string, PendingSubmission>();
+  const [pending, setPending] = createSignal(current);
+  return (
+    <Submissions
+      value={{
+        get: (path) => pending().get(path),
+        // Event handlers need to see a send immediately, before Solid flushes.
+        peek: (path) => current.get(path),
+        set: (path, submission) => {
+          const next = new Map(current);
+          if (submission === undefined) {
+            next.delete(path);
+          } else {
+            next.set(path, submission);
+          }
+          current = next;
+          setPending(next);
+        },
+      }}
+    >
+      {props.children}
+    </Submissions>
+  );
+}
 
 export function Composer(props: {
   path: string;
@@ -9,38 +49,45 @@ export function Composer(props: {
   running: boolean;
   workRunning?: boolean;
 }) {
+  const path = props.path;
+  const submissions = useContext(Submissions);
   const [draft, setDraft] = createSignal("");
-  const [sending, setSending] = createSignal(false);
-  const [retry, setRetry] = createSignal<{ prompt: string; requestId: string }>();
   const [aborting, setAborting] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [runError, setRunError] = createSignal("");
   const [abortError, setAbortError] = createSignal("");
-  let sendInFlight = false;
-  const canSend = () =>
-    props.showPrompt && props.connected && !sending() && !aborting() && draft().trim() !== "";
+  const pending = () => submissions.get(path);
+  const sending = () => pending()?.status === "sending";
+  const retry = () => {
+    const submission = pending();
+    return submission?.status === "failed" ? submission : undefined;
+  };
+  const prompt = () => pending()?.request.prompt ?? draft();
+  const canSend = (submission: PendingSubmission | undefined) =>
+    props.showPrompt &&
+    props.connected &&
+    submission?.status !== "sending" &&
+    !aborting() &&
+    (submission?.request.prompt ?? draft()).trim() !== "";
+  const error = () => retry()?.error ?? runError();
 
   async function send() {
-    if (sendInFlight || !canSend()) {
+    const submission = submissions.peek(path);
+    if (!canSend(submission)) {
       return;
     }
-    const submission = retry() ?? { prompt: draft(), requestId: crypto.randomUUID() };
-    sendInFlight = true;
-    setSending(true);
-    setError("");
+    const request = submission?.request ?? { prompt: draft(), requestId: crypto.randomUUID() };
+    submissions.set(path, { status: "sending", request });
+    setDraft("");
+    setRunError("");
     try {
       // The daemon waits for settlement. Only SSE supplies the visible answer.
-      const result = await post(`${props.path}/run`, TxtbxRunResultSchema, submission);
-      setRetry(undefined);
-      setDraft("");
+      const result = await post(`${path}/run`, TxtbxRunResultSchema, request);
+      submissions.set(path, undefined);
       if (result.status === "unanswered" && result.reason !== "aborted") {
-        setError(result.reason ? `Run unanswered: ${result.reason}` : "Run unanswered");
+        setRunError(result.reason ? `Run unanswered: ${result.reason}` : "Run unanswered");
       }
     } catch (error_) {
-      setError(errorMessage(error_));
-      setRetry(submission);
-    } finally {
-      sendInFlight = false;
-      setSending(false);
+      submissions.set(path, { status: "failed", request, error: errorMessage(error_) });
     }
   }
 
@@ -51,7 +98,7 @@ export function Composer(props: {
     setAborting(true);
     setAbortError("");
     try {
-      await post(`${props.path}/abort`, TxtbxAbortResultSchema);
+      await post(`${path}/abort`, TxtbxAbortResultSchema);
     } catch (error_) {
       setAbortError(errorMessage(error_));
     } finally {
@@ -71,21 +118,27 @@ export function Composer(props: {
         <textarea
           id="prompt"
           rows={3}
-          value={draft()}
-          readonly={sending() || retry() !== undefined}
+          value={prompt()}
+          readonly={pending() !== undefined}
           onInput={(event) => setDraft(event.currentTarget.value)}
         />
         <div class="actions">
-          <button type="submit" disabled={!canSend()}>
-            {retry() ? "Retry send" : props.running ? "Queue prompt" : "Send"}
+          <button type="submit" disabled={!canSend(pending())}>
+            {sending()
+              ? "Sending…"
+              : retry()
+                ? "Retry send"
+                : props.running
+                  ? "Queue prompt"
+                  : "Send"}
           </button>
-          <Show when={retry() && !sending()}>
+          <Show when={retry()}>
             <button
               type="button"
               onClick={() => {
-                setRetry(undefined);
-                setDraft("");
-                setError("");
+                if (submissions.peek(path)?.status === "failed") {
+                  submissions.set(path, undefined);
+                }
               }}
             >
               Discard retry

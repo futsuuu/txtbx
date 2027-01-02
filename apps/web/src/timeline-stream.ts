@@ -122,7 +122,12 @@ function encodeCursor(cursor: TimelineCursor): string {
   return `${cursor.logId}:${cursor.seq}`;
 }
 
-export type ConnectionState = "connecting" | "connected" | "reconnecting" | "incompatible";
+export type ConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "incompatible"
+  | "not-found";
 
 export function subscribeTimeline<Item extends { readonly itemId: string }>(
   url: string,
@@ -132,6 +137,7 @@ export function subscribeTimeline<Item extends { readonly itemId: string }>(
   setConnection: (status: ConnectionState) => void,
 ): () => void {
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let probe: AbortController | undefined;
   let nextDelay = 1000;
   let incompatible = false;
   let stopped = false;
@@ -139,6 +145,7 @@ export function subscribeTimeline<Item extends { readonly itemId: string }>(
   return () => {
     stopped = true;
     clearTimeout(retry);
+    probe?.abort();
     source.close();
   };
 
@@ -147,7 +154,9 @@ export function subscribeTimeline<Item extends { readonly itemId: string }>(
     const stream = new EventSource(`${url}${query}`);
     let closed = false;
     let applied = since;
-    stream.onerror = () => reconnect(applied);
+    stream.onerror = () => {
+      void reconnect(applied, stream.readyState === EventSource.CLOSED ? "closed" : "disconnect");
+    };
     listen("ready", TimelineCursorSchema, (cursor) => {
       if (cursor.logId !== applied?.logId || cursor.seq !== applied.seq) {
         return false;
@@ -219,7 +228,10 @@ export function subscribeTimeline<Item extends { readonly itemId: string }>(
     }
     return stream;
 
-    function reconnect(cursor: TimelineCursor | null, invalidFrame = false) {
+    async function reconnect(
+      cursor: TimelineCursor | null,
+      reason: "closed" | "disconnect" | "invalid",
+    ) {
       if (closed || stopped) {
         return;
       }
@@ -227,9 +239,33 @@ export function subscribeTimeline<Item extends { readonly itemId: string }>(
       // EventSource updates its internal ID before dispatch. Never use its
       // automatic retry, even on a socket error after a rejected frame.
       stream.close();
-      incompatible ||= invalidFrame;
+      incompatible ||= reason === "invalid";
       setConnection(incompatible ? "incompatible" : "reconnecting");
       apply({ type: "disconnect" });
+      if (reason === "closed") {
+        // A terminal EventSource error hides its HTTP status. Check the same URL
+        // and close the probe after headers so it cannot keep a second feed open.
+        const controller = (probe = new AbortController());
+        try {
+          const response = await fetch(stream.url, {
+            cache: "no-store",
+            headers: { Accept: "text/event-stream" },
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+          });
+          if (!stopped && response.status === 404) {
+            setConnection("not-found");
+            return;
+          }
+        } catch {
+          // A failed probe is not proof that the timeline is missing.
+        } finally {
+          controller.abort();
+          probe = undefined;
+        }
+      }
+      if (stopped) {
+        return;
+      }
       retry = setTimeout(() => {
         source = connect(cursor);
       }, nextDelay);
@@ -254,7 +290,7 @@ export function subscribeTimeline<Item extends { readonly itemId: string }>(
         const parsed = safeParseWire(schema, data);
         if (!parsed.success || !receive(parsed.data, event.lastEventId)) {
           console.error(`[txtbx] Resyncing after invalid ${name} frame`);
-          reconnect(name === "snapshot" ? null : applied, true);
+          void reconnect(name === "snapshot" ? null : applied, "invalid");
         }
       });
     }

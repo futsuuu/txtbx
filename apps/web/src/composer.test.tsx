@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { button, enterValue, findButton, mount } from "../tests/dom.ts";
 import { projectPath } from "../tests/projects.ts";
-import { Composer } from "./composer.tsx";
+import { Composer, ComposerScope } from "./composer.tsx";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,7 +23,9 @@ test("retries the same submission after losing a run response", async () => {
     );
   vi.stubGlobal("fetch", fetch);
   const container = mount(() => (
-    <Composer path={projectPath} showPrompt connected running={false} />
+    <ComposerScope>
+      <Composer path={projectPath} showPrompt connected running={false} />
+    </ComposerScope>
   ));
   const prompt = container.querySelector("textarea")!;
   expect(button(container, "Send").disabled).toBe(true);
@@ -51,7 +53,15 @@ test("retries the same submission after losing a run response", async () => {
 test("offers Abort without labeling a new prompt queued when only a worker is running", () => {
   const [workRunning, setWorkRunning] = createSignal(true);
   const container = mount(() => (
-    <Composer path={projectPath} showPrompt connected running={false} workRunning={workRunning()} />
+    <ComposerScope>
+      <Composer
+        path={projectPath}
+        showPrompt
+        connected
+        running={false}
+        workRunning={workRunning()}
+      />
+    </ComposerScope>
   ));
   expect(button(container, "Abort").disabled).toBe(false);
   expect(button(container, "Send").textContent).toBe("Send");
@@ -66,7 +76,9 @@ test("keeps Abort available during a run started elsewhere, even with the prompt
   vi.stubGlobal("fetch", fetch);
   const [running, setRunning] = createSignal(false);
   const container = mount(() => (
-    <Composer path={projectPath} showPrompt={false} connected running={running()} />
+    <ComposerScope>
+      <Composer path={projectPath} showPrompt={false} connected running={running()} />
+    </ComposerScope>
   ));
   expect(findButton(container, "Abort")).toBeUndefined();
 

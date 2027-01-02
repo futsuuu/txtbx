@@ -147,6 +147,39 @@ test("resumes an OAuth login, renders safe instructions, and discards a poll ove
   expect(fetch).toHaveBeenCalledTimes(5);
 });
 
+test("clears a failed manual OAuth response when the next poll confirms completion", async () => {
+  const oauth: LoginSession = { ...session, type: "oauth" };
+  const configured: ProviderAuthStatus = {
+    ...provider,
+    configured: true,
+    stored: { type: "oauth" },
+  };
+  const fetch = mockFetch()
+    .mockResolvedValueOnce(status({ ...provider, loginSessionId: oauth.id }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...oauth,
+        prompt: { id: "code", type: "manual_code", message: "Paste the code" },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ error: "Login already finished" }, { status: 409 }))
+    .mockResolvedValueOnce(status(configured))
+    .mockResolvedValueOnce(Response.json({ ...oauth, status: "completed" }))
+    .mockResolvedValueOnce(status(configured));
+  const container = mount(() => <App />);
+  await visible(container, "Login in progress");
+  await tick();
+  enterValue(container.querySelector("input")!, "verification-response");
+  button(container, "Continue").click();
+  await visible(container, "Could not submit login response.");
+  expect(fetch.mock.calls[2][0]).toBe(`${pollPath}/respond`);
+
+  await tick();
+  await visible(container, "Login completed.");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(fetch.mock.calls[4][0]).toBe(pollPath);
+});
+
 test("submits a select option ID and does not show response errors or poll after leaving settings", async () => {
   const fetch = mockFetch()
     .mockResolvedValueOnce(status({ ...provider, loginSessionId: session.id }))

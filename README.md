@@ -96,6 +96,8 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
   Use an absolute directory on the daemon host. Invalid or already registered
   roots return `400`.
 
+See [Main chat](docs/architecture.md#main-chat) for the `/main` endpoints.
+
 Project runtime routes are relative to `/projects/<projectId>`. Unknown projects
 return `404`; there are no unprefixed runtime routes.
 

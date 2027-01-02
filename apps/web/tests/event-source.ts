@@ -1,5 +1,7 @@
 export class Source extends EventTarget {
   static connections: Array<Source> = [];
+  static readonly CLOSED = 2;
+  readyState = 0;
   closed = false;
   onerror?: (event: Event) => void;
   onopen?: (event: Event) => void;
@@ -11,6 +13,7 @@ export class Source extends EventTarget {
 
   close() {
     this.closed = true;
+    this.readyState = Source.CLOSED;
   }
 
   frame(type: string, lastEventId: string, data: unknown) {

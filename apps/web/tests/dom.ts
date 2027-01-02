@@ -15,6 +15,11 @@ export function mount(view: () => JSX.Element) {
   return container;
 }
 
+export function navigateTo(path: string) {
+  history.pushState(null, "", path);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
 export function findButton(container: ParentNode, label: string) {
   return [...container.querySelectorAll("button")].find((button) => button.textContent === label);
 }

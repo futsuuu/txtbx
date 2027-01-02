@@ -55,6 +55,47 @@ afterEach(() => {
 });
 
 describe("timeline SSE recovery", () => {
+  it.each([404, 503])("checks a closed stream for HTTP %i before retrying", async (status) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response(null, { status }));
+    vi.stubGlobal("fetch", fetch);
+    const { close, connection } = open();
+    try {
+      const [first] = Source.connections;
+      first.readyState = Source.CLOSED;
+      first.onerror?.(new Event("error"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledExactlyOnceWith("/events", {
+        cache: "no-store",
+        headers: { Accept: "text/event-stream" },
+        signal: expect.any(AbortSignal),
+      });
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(connection).toHaveBeenLastCalledWith(status === 404 ? "not-found" : "reconnecting");
+      vi.advanceTimersByTime(30_000);
+      expect(Source.connections).toHaveLength(status === 404 ? 1 : 2);
+    } finally {
+      close();
+    }
+  });
+
+  it("aborts the status probe when the subscription is closed", async () => {
+    const result = Promise.withResolvers<Response>();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockReturnValue(result.promise);
+    vi.stubGlobal("fetch", fetch);
+    const { close, connection } = open();
+    const [first] = Source.connections;
+    first.readyState = Source.CLOSED;
+    first.onerror?.(new Event("error"));
+    close();
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    result.resolve(new Response(null, { status: 404 }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(Source.connections).toHaveLength(1);
+    expect(connection).toHaveBeenCalledExactlyOnceWith("reconnecting");
+  });
+
   it("closes on a rejected reset snapshot and asks for a fresh snapshot", () => {
     const { state, close } = open();
     try {

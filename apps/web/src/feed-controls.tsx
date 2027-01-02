@@ -6,16 +6,17 @@ export function FeedControls<Item extends { readonly itemId: string }>(props: {
   feed: TimelineFeed<Item>;
 }) {
   const { feed } = props;
+  const status = {
+    connecting: "Connecting…",
+    reconnecting: "Reconnecting…",
+    incompatible: "Incompatible timeline data. Retrying…",
+    "not-found": "Timeline not found.",
+    connected: "",
+  };
   return (
     <>
       <Show when={!feed.connected()}>
-        <p role="status">
-          {feed.connection() === "incompatible"
-            ? "Incompatible timeline data. Retrying…"
-            : feed.connection() === "connecting"
-              ? "Connecting…"
-              : "Reconnecting…"}
-        </p>
+        <p role="status">{status[feed.connection()]}</p>
       </Show>
       <Show when={feed.canLoadMore()}>
         <button type="button" disabled={feed.loading()} onClick={() => void feed.loadMore()}>

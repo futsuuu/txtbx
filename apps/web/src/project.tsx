@@ -38,7 +38,10 @@ function ProjectWorkspace(props: { projectPath: string }) {
   });
 
   return (
-    <>
+    <Show
+      when={feed.connection() !== "not-found"}
+      fallback={<p role="status">Project not found.</p>}
+    >
       <RequestPanel
         projectPath={projectPath}
         requests={requests()}
@@ -82,6 +85,6 @@ function ProjectWorkspace(props: { projectPath: string }) {
         running={running()}
         workRunning={workRunning()}
       />
-    </>
+    </Show>
   );
 }
