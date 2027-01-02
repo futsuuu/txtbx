@@ -56,23 +56,23 @@ Runtime paths below are relative to `/projects/<projectId>`.
   (`127.0.0.1`, `localhost`, or `[::1]`), preserved through Vite. If sent,
   `Sec-Fetch-Site` must be `same-origin`. The Vite proxy disables CORS for
   reads as well. Origin-less CLI calls still work.
-  Project registration, `/run`, `/invoke`, and `/requests` writes require
+  Project registration, `/run`, `/invoke`, and `/inbox` writes require
   `Content-Type: application/json`.
-- Request creation commits the record, timeline item, creation key (if any),
-  and an ID-only orchestrator notice together. The notice starts an idle
+- Inbox item creation commits the record, timeline item, creation key (if
+  any), and an ID-only orchestrator notice together. The notice starts an idle
   orchestrator or queues as a follow-up, without waiting for the model. The
-  request row stands in for the notice in the UI. An abort can withdraw a
-  notice without deleting the request. Retrying creation with the same key
-  does not requeue a withdrawn notice.
+  inbox item row stands in for the notice in the UI. An abort can withdraw a
+  notice without deleting the item. Retrying creation with the same key does
+  not requeue a withdrawn notice.
 
 ## Main chat
 
 The main chat is the cross-project entry point. It can list and register
-projects and list and file requests by project ID. It has no tools for task
-management, delegation, file or shell operations, or publishing surfaces.
-To hand off work, it files a request in the target project. That project's
-orchestrator receives the normal ID-only notice and owns any execution.
-Project notices are not forwarded to main chat.
+projects, read a project's inbox with `list_project_inbox`, and deliver
+proposals to it with `send_to_project`. It has no tools for task management,
+delegation, file or shell operations, or publishing surfaces. The target
+project's orchestrator receives the normal ID-only notice and owns any
+execution. Project notices are not forwarded to main chat.
 
 The conversation uses `main.sqlite` in the daemon state directory, which is
 also its cwd. The daemon opens it on first use if it is new and reopens an
@@ -83,10 +83,10 @@ its runtime before the projects its tools might still open.
 Main-chat tools use the same registry as `GET /projects` and `POST /projects`.
 Registration checks the canonical root for duplicates and is not replayed
 automatically if interrupted: the model can check the registry before
-retrying. Request tools open the target runtime just as the project API
-does, which can resume that project's background activity. A request from
+retrying. Project inbox tools open the target runtime just as the project API
+does, which can resume that project's background activity. A proposal from
 main chat uses its durable tool task ID in a separate creation-key namespace
-in the target database. Replay returns the current record without admitting
+in the target database. Replay returns the current item without admitting
 another notice.
 
 `GET /main/snapshot`, `POST /main/run`, `POST /main/abort`, and
@@ -105,15 +105,16 @@ There is no local main-chat mode.
 
 ## Timeline delivery
 
-The ledger holds request, task, work, and approval records. A request captures
-an outside ask, not a conversation or work history. Its title and description
-are immutable. Tasks are non-nested implementation units and store the links
-(`requestIds`); requests do not store reverse links. An accepted request must
-always have at least one linked task. Declining or reopening an accepted
-request leaves its task links intact. Completion is derived from all linked
-tasks being `done`, not stored as a request status. Work is one delegation,
-optionally linked to a task via `work.taskId`. Surfaces can bind the read-only
-`txtbx.tasks.list` and `txtbx.works.list` capabilities. Immutable surfaces are
+The ledger holds inbox items, tasks, works, and approvals. An inbox item
+carries an obligation; currently the only type is `proposal`. An item's type,
+title, and body are immutable. Tasks are non-nested implementation units and
+store the links (`inboxItemIds`); inbox items do not store reverse links. An
+accepted proposal must always have at least one linked task. Declining or
+reopening an accepted proposal leaves its task links intact. An accepted
+proposal is complete when all its linked tasks are `done`; completion is not
+stored as an inbox status. Work is one delegation, optionally linked to a task
+via `work.taskId`. Surfaces can bind the read-only `txtbx.tasks.list` and
+`txtbx.works.list` capabilities. Immutable surfaces are
 stored by ID in a separate Pi Durable document, which `POST /invoke` uses to
 resolve bindings.
 `/snapshot` and `/run` return that index as top-level `surfaces`. SSE embeds
@@ -121,8 +122,8 @@ artifacts in timeline items instead, including on initial load and backfill.
 `txtbx.ledger.read` does not return surfaces; use `txtbx.surfaces.list` to list them.
 
 An append-only UI timeline projects root prompts and orchestrator text from
-durable messages. Request, task, work, and approval entries commit with
-ledger changes; surface entries commit with artifact publication.
+durable messages. Inbox (`inbox.item`), task, work, and approval entries
+commit with ledger changes; surface entries commit with artifact publication.
 Invocation entries record outcomes without query payloads.
 Renderer reads can still run on historical surfaces. A `/invoke` caller can
 mark a read `passive: true` to omit its invocation row; this only applies to
@@ -152,7 +153,7 @@ query bindings. An explicit query is logged even with `effect: "query"`.
   no SSE ID; it is sent on every connection and when it changes. It is
   independent of display history. Worker drill-down uses work metadata from
   the ledger and live upserts, not from the currently visible timeline window.
-  Request and task lists use the same snapshot and live upsert pattern.
+  Inbox and task lists use the same snapshot and live upsert pattern.
 - The snapshot's `timeline` and `GET /timeline?before=<cursor>` return
   `{ events, hasMore, nextBefore }`. Pages are oldest-first within each page,
   exclude `before`, and prefer to start at a prompt. A turn longer than the
@@ -172,25 +173,25 @@ query bindings. An explicit query is logged even with `effect: "query"`.
 
 ## Roles
 
-Only the project orchestrator changes request decisions (`list_requests` and
-`update_request`) and manages tasks (`create_task`, `update_task`, and
+Only the project orchestrator triages inbox proposals (`list_inbox` and
+`update_inbox_item`) and manages tasks (`create_task`, `update_task`, and
 `list_tasks`). It assigns work with `delegate_worker` and publishes artifacts
 with `publish_surface`. Delegation returns `{workId, status: "started"}` and
 records the work as `running`. Workers run independently and may run in
 parallel. A report and its completion notice commit together; the notice
 contains only the work ID and status. Read the report with `list_works`.
-Multiple work and request notices can queue during a run. Pi delivers queued
-follow-ups one at a time at run boundaries. The backlog survives restart and
-continues draining; after a failed run it waits for new input.
+Multiple work and inbox delivery notices can queue during a run. Pi delivers
+queued follow-ups one at a time at run boundaries. The backlog survives restart
+and continues draining; after a failed run it waits for new input.
 The standalone CLI keeps the runtime open for work and its follow-up turns.
 
 A worker is a child conversation with the orchestrator extension removed.
 A fail-closed `beforeTool` guard checks each call against the durable work
 and current host policy, and confines `read`/`write`/`edit` paths to the project
-root (including through symlinks). Workers can file requests with
-`create_request` independently of their coding grants, but cannot list or
-update them. A report that is not valid JSON in the required shape becomes
-`blocked`, not success.
+root (including through symlinks). Workers can send proposals to their own
+project with `send_proposal` independently of their coding grants, but cannot
+list or update inbox items. A report that is not valid JSON in the required
+shape becomes `blocked`, not success.
 
 Publishing a surface grants no authority. Surface calls go through the
 gateway: translation, policy decision, then an allowlisted executor or a
@@ -205,6 +206,9 @@ resolves, another invoke can create a new approval.
 
 ## Known limits
 
+- Existing databases using the former Request ledger, creation keys, or
+  timeline format are not migrated by the Inbox rename. Use a fresh state
+  directory or local SQLite path rather than reusing pre-Inbox state.
 - The daemon does not serve the web UI. The daemon API is unauthenticated
   and binds loopback by default; expose it only to trusted clients. The
   browser origin check is not authentication for native clients.

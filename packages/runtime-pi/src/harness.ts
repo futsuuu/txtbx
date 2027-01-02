@@ -36,12 +36,12 @@ import type {
   CapabilityInvocation,
   CapabilityPolicy,
   CapabilityResult,
-  CreateRequestRequest,
+  CreateInboxItemRequest,
   JsonObject,
   JsonValue,
   ModelRef,
   Principal,
-  RequestRecord,
+  InboxItem,
   RunState,
   SurfaceArtifact,
   SurfaceArtifactInput,
@@ -66,7 +66,7 @@ import {
 import { createMainChatExtension } from "./main-chat.ts";
 import type { MainChatProjects } from "./main-chat.ts";
 import { MAIN_CHAT_INSTRUCTIONS, ORCHESTRATOR_INSTRUCTIONS } from "./prompts.ts";
-import { admitRequest, listRequestRecords } from "./requests.ts";
+import { createInboxItem, listInboxItems } from "./inbox.ts";
 import { listTaskRecords } from "./tasks.ts";
 import {
   appendTimeline,
@@ -153,11 +153,11 @@ type ProjectOperations = {
     workId: string,
   ): Promise<TimelineLog<WorkerTimelineItem, { workId: string }> | undefined>;
   listTasks(): Promise<Array<TaskRecord>>;
-  listRequests(): Promise<Array<RequestRecord>>;
-  createRequest(
-    input: CreateRequestRequest,
-    options?: { readonly source: "main-chat"; readonly signal?: AbortSignal | undefined },
-  ): Promise<RequestRecord>;
+  listInbox(): Promise<Array<InboxItem>>;
+  createInboxItem(
+    input: CreateInboxItemRequest,
+    options?: { readonly source: "main-tool"; readonly signal?: AbortSignal | undefined },
+  ): Promise<InboxItem>;
   publishSurface(input: SurfaceArtifactInput, principal?: Principal): Promise<SurfaceArtifact>;
   invokeSurfaceCapability(invocation: CapabilityInvocation): Promise<CapabilityResult>;
   invokeSurfaceTool(
@@ -384,9 +384,9 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
       return true;
     }
     return root.commit(async (tx) => {
-      const inbox = await tx.doc(InboxDoc, root.id);
+      const piInbox = await tx.doc(InboxDoc, root.id);
       if (
-        inbox.items.some(
+        piInbox.items.some(
           (item) => item.mode === "followUp" && item.entry?.kind === WORK_FINISHED_ENTRY,
         )
       ) {
@@ -629,11 +629,11 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
             return true;
           }
           const live = await tx.doc(LiveDoc, root.id);
-          const inbox = await tx.doc(InboxDoc, root.id);
+          const piInbox = await tx.doc(InboxDoc, root.id);
           const { works } = await tx.doc(LedgerDoc, root.id);
           if (
             live.run === undefined &&
-            !inbox.items.some((item) => item.mode !== "write") &&
+            !piInbox.items.some((item) => item.mode !== "write") &&
             !Object.values(works).some((record) => record.status === "running")
           ) {
             return false;
@@ -656,10 +656,10 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
     runState() {
       return root.commit(async (tx) => {
         const live = await tx.doc(LiveDoc, root.id);
-        const inbox = await tx.doc(InboxDoc, root.id);
+        const piInbox = await tx.doc(InboxDoc, root.id);
         return {
           active: live.run !== undefined,
-          queued: inbox.items.filter((item) => item.mode !== "write").length,
+          queued: piInbox.items.filter((item) => item.mode !== "write").length,
         };
       }, context);
     },
@@ -699,22 +699,22 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
       return root.commit((tx) => listTaskRecords(tx, root.id), context);
     },
 
-    listRequests() {
-      return root.commit((tx) => listRequestRecords(tx, root.id), context);
+    listInbox() {
+      return root.commit((tx) => listInboxItems(tx, root.id), context);
     },
 
-    createRequest(input, requestOptions) {
-      const signal = requestOptions?.signal;
+    createInboxItem(input, creationOptions) {
+      const signal = creationOptions?.signal;
       return admit(async () => {
         signal?.throwIfAborted();
         await configureForInput();
         const creationKey =
-          input.requestId === undefined
+          input.creationKey === undefined
             ? undefined
-            : `${requestOptions?.source ?? "client"}:${input.requestId}`;
+            : `${creationOptions?.source ?? "client"}:${input.creationKey}`;
         return root.commit(
           async (tx) => {
-            const record = await admitRequest(tx, root, input, now(), creationKey);
+            const record = await createInboxItem(tx, root, input, now(), creationKey);
             // Discard the staged record and notice if cancelled before handing the transaction to Pi.
             signal?.throwIfAborted();
             return record;
@@ -832,8 +832,8 @@ async function legacyPrompt(tx: Tx, submission: SubmissionRecord): Promise<strin
       : undefined;
   }
   if (submission.status === "queued") {
-    const inbox = await tx.doc(InboxDoc, submission.conversationId);
-    const item = inbox.items.find((candidate) => candidate.id === submission.id);
+    const piInbox = await tx.doc(InboxDoc, submission.conversationId);
+    const item = piInbox.items.find((candidate) => candidate.id === submission.id);
     if (
       item !== undefined &&
       item.mode !== "write" &&

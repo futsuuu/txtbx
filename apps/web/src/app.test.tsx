@@ -1,7 +1,7 @@
 import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type {
   ApprovalRecord,
-  RequestRecord,
+  InboxItem,
   TaskRecord,
   TimelineItem,
   WorkRecord,
@@ -120,15 +120,20 @@ test("renders artifacts embedded in the snapshot timeline and live events", asyn
   );
 });
 
-test("lists requests from the ledger, submits a request, and upserts live triage decisions", async () => {
-  const stored: RequestRecord = {
-    id: "stored-request",
-    title: "Stored request",
+test("lists inbox items from the ledger, submits a proposal, and upserts live triage decisions", async () => {
+  const stored: InboxItem = {
+    id: "inbox-06ab83c8-f000-4646-855b-4cdf4189b903",
+    type: "proposal",
+    title: "Stored proposal",
     status: "open",
     createdAt: day,
     updatedAt: day,
   };
-  const created: RequestRecord = { ...stored, id: "new-request", title: "New request" };
+  const created: InboxItem = {
+    ...stored,
+    id: "inbox-06ab83c8-f000-4646-855b-4cdf4189b904",
+    title: "New proposal",
+  };
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json(created, { status: 201 }));
@@ -140,59 +145,61 @@ test("lists requests from the ledger, submits a request, and upserts live triage
     reset: false,
     partial: null,
     timeline: timeline([]),
-    ledger: { ...EMPTY_LEDGER, requests: { [stored.id]: stored } },
+    ledger: { ...EMPTY_LEDGER, inbox: { [stored.id]: stored } },
   });
   root.frame("run.state", "", { active: true, queued: 0 });
   root.frame("ready", "", cursor(1));
   flush();
-  const section = container.querySelector('[aria-labelledby="requests-heading"]')!;
+  const section = container.querySelector('[aria-labelledby="inbox-heading"]')!;
   const title = section.querySelector("input")!;
-  const description = section.querySelector("textarea")!;
-  expect(section.querySelector("li")?.textContent).toBe("Stored request — open");
-  expect(button(section, "Add request").disabled).toBe(true);
-  enterValue(title, "  New request  ");
-  enterValue(description, "Missing export button");
-  button(section, "Add request").click();
+  const body = section.querySelector("textarea")!;
+  expect(section.querySelector("li")?.textContent).toBe("Stored proposal — open");
+  expect(button(section, "Send to inbox").disabled).toBe(true);
+  enterValue(title, "  New proposal  ");
+  enterValue(body, "Missing export button");
+  button(section, "Send to inbox").click();
   await vi.waitFor(() => expect(title.value).toBe(""));
-  expect(description.value).toBe("");
-  expect(fetch).toHaveBeenCalledExactlyOnceWith(`/api${projectPath}/requests`, {
+  expect(body.value).toBe("");
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(`/api${projectPath}/inbox`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: expect.any(String),
   });
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
-    title: "New request",
-    description: "Missing export button",
-    requestId: expect.any(String),
+    title: "New proposal",
+    type: "proposal",
+    body: "Missing export button",
+    creationKey: expect.any(String),
   });
   expect(section.querySelectorAll("li")).toHaveLength(1);
   root.frame("timeline", "root:2", {
     cursor: cursor(2),
-    item: { type: "request", itemId: created.id, record: created },
+    item: { type: "inbox.item", itemId: created.id, record: created },
   });
   flush();
-  expect(section.querySelector("li:last-child")?.textContent).toBe("New request — open");
+  expect(section.querySelector("li:last-child")?.textContent).toBe("New proposal — open");
   root.frame("timeline", "root:3", {
     cursor: cursor(3),
     item: {
-      type: "request",
+      type: "inbox.item",
       itemId: created.id,
       record: { ...created, status: "declined", statusReason: "Already supported" },
     },
   });
   flush();
-  expect(section.querySelector("li:last-child")?.textContent).toContain("New request — declined");
+  expect(section.querySelector("li:last-child")?.textContent).toContain("New proposal — declined");
   expect(section.querySelector("li:last-child")?.textContent).toContain("Already supported");
   const entries = container.querySelectorAll(".timeline li");
   expect(entries).toHaveLength(1);
-  expect(entries[0]?.textContent).toContain("Request: New request — declined");
+  expect(entries[0]?.textContent).toContain("Inbox: New proposal — declined");
 });
 
 test("lists read-only tasks and shows completion only after all linked tasks are done", async () => {
   const container = await mountWorkspace();
   const [root] = Source.connections;
-  const request: RequestRecord = {
-    id: "request",
+  const proposal: InboxItem = {
+    id: "inbox-06ab83c8-f000-4646-855b-4cdf4189b905",
+    type: "proposal",
     title: "Export files",
     status: "accepted",
     createdAt: day,
@@ -202,21 +209,30 @@ test("lists read-only tasks and shows completion only after all linked tasks are
     id: "first",
     title: "Write the export",
     status: "open",
-    requestIds: [request.id],
+    inboxItemIds: [proposal.id],
     createdAt: day,
     updatedAt: day,
   };
   const second: TaskRecord = { ...first, id: "second", title: "Show the export" };
-  const unrelated: TaskRecord = { ...first, id: "unrelated", title: "Other work", requestIds: [] };
+  const unrelated: TaskRecord = {
+    ...first,
+    id: "unrelated",
+    title: "Other work",
+    inboxItemIds: [],
+  };
   root.frame("snapshot", "root:1", {
     cursor: cursor(1),
     reset: false,
     partial: null,
     timeline: timeline([]),
-    ledger: { ...EMPTY_LEDGER, requests: { request }, tasks: { first, second, unrelated } },
+    ledger: {
+      ...EMPTY_LEDGER,
+      inbox: { [proposal.id]: proposal },
+      tasks: { first, second, unrelated },
+    },
   });
   flush();
-  const requestSection = container.querySelector('[aria-labelledby="requests-heading"]')!;
+  const inboxSection = container.querySelector('[aria-labelledby="inbox-heading"]')!;
   const taskSection = container.querySelector('[aria-labelledby="tasks-heading"]')!;
   expect(taskSection.querySelector("form")).toBeNull();
   expect(taskSection.querySelector("li")?.textContent).toBe("Write the export — open");
@@ -227,7 +243,7 @@ test("lists read-only tasks and shows completion only after all linked tasks are
   });
   flush();
   expect(taskSection.querySelector("li")?.textContent).toBe("Write the export — done");
-  expect(requestSection.querySelector("li")?.textContent).toBe("Export files — accepted");
+  expect(inboxSection.querySelector("li")?.textContent).toBe("Export files — accepted");
 
   root.frame("timeline", "root:3", {
     cursor: cursor(3),
@@ -238,9 +254,7 @@ test("lists read-only tasks and shows completion only after all linked tasks are
     },
   });
   flush();
-  expect(requestSection.querySelector("li")?.textContent).toBe(
-    "Export files — accepted (complete)",
-  );
+  expect(inboxSection.querySelector("li")?.textContent).toBe("Export files — accepted (complete)");
   expect(container.querySelector(".timeline li:last-child")?.textContent).toContain("Delivered");
 });
 
@@ -333,13 +347,14 @@ test("switches projects without carrying over worker streams, ledger records, or
     id: "task",
     title: "First project task",
     status: "open",
-    requestIds: ["request"],
+    inboxItemIds: ["inbox-06ab83c8-f000-4646-855b-4cdf4189b905"],
     createdAt: day,
     updatedAt: day,
   };
-  const request: RequestRecord = {
-    id: "request",
-    title: "First project request",
+  const proposal: InboxItem = {
+    id: "inbox-06ab83c8-f000-4646-855b-4cdf4189b905",
+    type: "proposal",
+    title: "First project proposal",
     status: "open",
     createdAt: day,
     updatedAt: day,
@@ -352,7 +367,7 @@ test("switches projects without carrying over worker streams, ledger records, or
       ...EMPTY_LEDGER,
       works: { worker: workRecord },
       tasks: { task },
-      requests: { request },
+      inbox: { [proposal.id]: proposal },
     },
     timeline: timeline([
       { cursor: cursor(1), item: { type: "work", itemId: "worker", record: workRecord } },
@@ -360,7 +375,7 @@ test("switches projects without carrying over worker streams, ledger records, or
   });
   flush();
   expect(container.textContent).toContain(task.title);
-  expect(container.textContent).toContain(request.title);
+  expect(container.textContent).toContain(proposal.title);
   enterValue(container.querySelector<HTMLTextAreaElement>("#prompt")!, "First project draft");
   button(container, "Worker objective").click();
   flush();
@@ -373,7 +388,7 @@ test("switches projects without carrying over worker streams, ledger records, or
   expect(Source.connections[2]?.url).toBe(`/api/projects/${secondProject.id}/events`);
   expect(container.querySelector<HTMLTextAreaElement>("#prompt")?.value).toBe("");
   expect(container.textContent).not.toContain(task.title);
-  expect(container.textContent).not.toContain(request.title);
+  expect(container.textContent).not.toContain(proposal.title);
   expect(container.querySelector('[aria-label="Worker timeline"]')).toBeNull();
 });
 

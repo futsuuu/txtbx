@@ -19,10 +19,10 @@ export function RootItem(props: {
     case "orchestrator.message":
     case "run.aborted":
       return <ChatMessage item={item} />;
-    case "request":
+    case "inbox.item":
       return (
         <div class="plain">
-          <strong>Request: </strong>
+          <strong>Inbox: </strong>
           {item.record.title} — {item.record.status}
         </div>
       );

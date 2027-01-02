@@ -21,7 +21,7 @@ import {
   ListProjectsResponseSchema,
   parseWire,
   ProjectRecordSchema,
-  CreateRequestResponseSchema,
+  CreateInboxItemResponseSchema,
   TimelinePageSchema,
   TxtbxInspectionSchema,
   TxtbxRunResultSchema,
@@ -87,7 +87,7 @@ it("persists the registry and isolates project tasks, works, surfaces, and timel
     "snapshot",
     "events",
     "tasks",
-    "requests",
+    "inbox",
     "timeline",
     "works/unknown/timeline",
   ]) {
@@ -119,32 +119,35 @@ it("persists the registry and isolates project tasks, works, surfaces, and timel
   const updated = await inspect(firstUrl);
   const [surfaceId] = Object.keys(updated.surfaces);
   expect(updated.ledger.works[workId]?.status).toBe("completed");
-  const submission = { title: "Only in first", requestId: "same-key" };
-  const requestResponse = await post(firstUrl, "/requests", submission);
-  expect(requestResponse.status).toBe(201);
-  const request = parseWire(CreateRequestResponseSchema, await requestResponse.json());
-  expect(await getJson(`${firstUrl}/requests`)).toEqual([request]);
+  const submission = { title: "Only in first", creationKey: "same-key", type: "proposal" };
+  const proposalResponse = await post(firstUrl, "/inbox", submission);
+  expect(proposalResponse.status).toBe(201);
+  const proposal = parseWire(CreateInboxItemResponseSchema, await proposalResponse.json());
+  expect(await getJson(`${firstUrl}/inbox`)).toEqual([proposal]);
   expect((await fetch(`${firstUrl}/works/${workId}/timeline`)).status).toBe(200);
   const firstPage = parseWire(TimelinePageSchema, await getJson(`${firstUrl}/timeline`));
   expect(firstPage.events.map(({ item }) => item.type)).toContain("work");
-  expect(firstPage.events.map(({ item }) => item.type)).toContain("request");
-  expect(await getJson(`${secondUrl}/requests`)).toEqual([]);
+  expect(firstPage.events.map(({ item }) => item.type)).toContain("inbox.item");
+  expect(await getJson(`${secondUrl}/inbox`)).toEqual([]);
   expect((await post(secondUrl, "/invoke", { surfaceId, tool: "unknown" })).status).toBe(404);
   expect(await inspect(secondUrl)).toMatchObject({
     cwd: second.root,
-    ledger: { requests: {}, tasks: {}, works: {} },
+    ledger: { inbox: {}, tasks: {}, works: {} },
     surfaces: {},
   });
   expect((await fetch(`${secondUrl}/works/${workId}/timeline`)).status).toBe(404);
   expect(parseWire(TimelinePageSchema, await getJson(`${secondUrl}/timeline`)).events).toEqual([]);
-  const secondRequestResponse = await post(secondUrl, "/requests", {
+  const secondProposalResponse = await post(secondUrl, "/inbox", {
     ...submission,
     title: "Only in second",
   });
-  expect(secondRequestResponse.status).toBe(201);
-  const secondRequest = parseWire(CreateRequestResponseSchema, await secondRequestResponse.json());
-  expect(secondRequest.id).not.toBe(request.id);
-  expect(await getJson(`${secondUrl}/requests`)).toEqual([secondRequest]);
+  expect(secondProposalResponse.status).toBe(201);
+  const secondProposal = parseWire(
+    CreateInboxItemResponseSchema,
+    await secondProposalResponse.json(),
+  );
+  expect(secondProposal.id).not.toBe(proposal.id);
+  expect(await getJson(`${secondUrl}/inbox`)).toEqual([secondProposal]);
   await access(join(stateDirectory, "projects", `${first.id}.sqlite`));
   await access(join(stateDirectory, "projects", `${second.id}.sqlite`));
   expect(await readdir(firstRoot)).toEqual([]);
@@ -156,11 +159,11 @@ it("persists the registry and isolates project tasks, works, surfaces, and timel
   expect((await post(restarted.url, "/projects", { name: "Duplicate", root: alias })).status).toBe(
     400,
   );
-  expect(await getJson(`${restarted.url}/projects/${first.id}/requests`)).toEqual([request]);
+  expect(await getJson(`${restarted.url}/projects/${first.id}/inbox`)).toEqual([proposal]);
   expect((await inspect(`${restarted.url}/projects/${first.id}`)).ledger.works).toEqual(
     updated.ledger.works,
   );
-  expect(await getJson(`${restarted.url}/projects/${second.id}/requests`)).toEqual([secondRequest]);
+  expect(await getJson(`${restarted.url}/projects/${second.id}/inbox`)).toEqual([secondProposal]);
 });
 
 it("reopens a project with running work at daemon startup without an API request", async ({

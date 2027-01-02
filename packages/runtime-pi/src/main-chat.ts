@@ -1,20 +1,18 @@
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { obj, opt, str, unsafe } from "@earendil-works/pi-schema";
+import { obj, oneOf, opt, str, unsafe } from "@earendil-works/pi-schema";
 import type {
   CreateProjectRequest,
-  CreateRequestRequest,
+  CreateInboxItemRequest,
   ProjectRecord,
-  RequestRecord,
+  InboxItem,
 } from "@txtbx/protocol";
-import {
-  assertOrchestratorCapability,
-  CREATE_REQUEST_TOOL,
-  LIST_REQUESTS_TOOL,
-  structuredToolResult,
-} from "./extensions.ts";
+import { INBOX_ITEM_TYPES } from "@txtbx/protocol";
+import { assertOrchestratorCapability, structuredToolResult } from "./extensions.ts";
 
 export const LIST_PROJECTS_TOOL = "list_projects";
 export const CREATE_PROJECT_TOOL = "create_project";
+export const LIST_PROJECT_INBOX_TOOL = "list_project_inbox";
+export const SEND_TO_PROJECT_TOOL = "send_to_project";
 
 export interface MainChatProjects {
   listProjects(): ReadonlyArray<ProjectRecord>;
@@ -22,13 +20,13 @@ export interface MainChatProjects {
     input: CreateProjectRequest,
     signal: AbortSignal | undefined,
   ): Promise<ProjectRecord>;
-  listRequests(projectId: string): Promise<Array<RequestRecord>>;
-  /** Admit a request and its notice once per tool task in the target project. */
-  createRequest(
+  listProjectInbox(projectId: string): Promise<Array<InboxItem>>;
+  /** Commit an inbox item and its notice once per tool task in the target project. */
+  sendToProject(
     projectId: string,
-    input: CreateRequestRequest & { readonly requestId: string },
+    input: CreateInboxItemRequest & { readonly creationKey: string },
     signal: AbortSignal | undefined,
-  ): Promise<RequestRecord>;
+  ): Promise<InboxItem>;
 }
 
 export function createMainChatExtension(projects: MainChatProjects) {
@@ -55,29 +53,36 @@ export function createMainChatExtension(projects: MainChatProjects) {
       return structuredToolResult(await projects.createProject(input, context.abortSignal));
     },
   });
-  const listRequests = defineTool({
-    name: LIST_REQUESTS_TOOL,
-    description: "List current requests in a registered project by project ID.",
+  const listProjectInbox = defineTool({
+    name: LIST_PROJECT_INBOX_TOOL,
+    description: "Read the current inbox of the registered project identified by projectId.",
     parameters: obj({ projectId: str() }),
-    structuredOutputSchema: unsafe<Array<RequestRecord>>(),
+    structuredOutputSchema: unsafe<Array<InboxItem>>(),
     replay: "safe",
     execute: async ({ projectId }) => {
-      assertOrchestratorCapability("txtbx.requests.list");
-      return structuredToolResult(await projects.listRequests(projectId));
+      assertOrchestratorCapability("txtbx.inbox.list");
+      return structuredToolResult(await projects.listProjectInbox(projectId));
     },
   });
-  const createRequest = defineTool({
-    name: CREATE_REQUEST_TOOL,
-    description: "File a request for a registered project's orchestrator by project ID.",
-    parameters: obj({ projectId: str(), title: str(), description: opt(str()) }),
-    structuredOutputSchema: unsafe<RequestRecord>(),
+  const sendToProject = defineTool({
+    name: SEND_TO_PROJECT_TOOL,
+    description:
+      "Send a proposal to the inbox of the registered project identified by projectId. Delivery is not proof of execution.",
+    parameters: obj({
+      projectId: str(),
+      type: oneOf(INBOX_ITEM_TYPES),
+      title: str(),
+      body: opt(str()),
+    }),
+    structuredOutputSchema: unsafe<InboxItem>(),
     replay: "safe",
+    executionMode: "sequential",
     execute: async ({ projectId, ...input }, api, context) => {
-      assertOrchestratorCapability("txtbx.request.create");
+      assertOrchestratorCapability("txtbx.inbox.send_to_project");
       return structuredToolResult(
-        await projects.createRequest(
+        await projects.sendToProject(
           projectId,
-          { ...input, requestId: String(api.taskId) },
+          { ...input, creationKey: String(api.taskId) },
           context.abortSignal,
         ),
       );
@@ -85,6 +90,6 @@ export function createMainChatExtension(projects: MainChatProjects) {
   });
   return defineExtension({
     name: "txtbx-main-chat",
-    tools: [listProjects, createProject, listRequests, createRequest],
+    tools: [listProjects, createProject, listProjectInbox, sendToProject],
   });
 }

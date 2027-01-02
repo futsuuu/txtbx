@@ -20,9 +20,9 @@ it("exposes only the four routing tools and cannot dispatch project execution to
       async createProject() {
         throw new Error("unexpected project creation");
       },
-      listRequests: async () => [],
-      async createRequest() {
-        throw new Error("unexpected request creation");
+      listProjectInbox: async () => [],
+      async sendToProject() {
+        throw new Error("unexpected proposal delivery");
       },
     },
   );
@@ -36,9 +36,9 @@ it("exposes only the four routing tools and cannot dispatch project execution to
       );
       expect(tools.map(({ name }) => name).sort()).toEqual([
         "create_project",
-        "create_request",
+        "list_project_inbox",
         "list_projects",
-        "list_requests",
+        "send_to_project",
       ]);
       return fauxAssistantMessage(
         unavailable.map((name) => fauxToolCall(name, {})),

@@ -13,26 +13,26 @@ import {
   toJsonValue,
   TxtbxValidationError,
 } from "@txtbx/core";
-import { REQUEST_STATUSES, TASK_STATUSES, TOOL_CAPABILITIES } from "@txtbx/protocol";
+import { INBOX_ITEM_STATUSES, TASK_STATUSES, TOOL_CAPABILITIES } from "@txtbx/protocol";
 import type {
   CapabilityPolicy,
   JsonValue,
   ModelRef,
-  RequestRecord,
+  InboxItem,
   SurfaceArtifact,
   TaskRecord,
   WorkRecord,
 } from "@txtbx/protocol";
 import { OPENUI_PROGRAM_GUIDE } from "@txtbx/surface-openui";
 import { LedgerDoc, SurfaceArtifactsDoc, WorkDoc } from "./documents.ts";
-import { admitRequest, listRequestRecords, updateRequestRecord } from "./requests.ts";
+import { createInboxItem, listInboxItems, updateInboxItem } from "./inbox.ts";
 import { createTaskRecord, listTaskRecords, readTask, updateTaskRecord } from "./tasks.ts";
 import { appendTimeline } from "./timeline.ts";
 import type { PiDurableWorkerProvider } from "./worker-provider.ts";
 
-export const CREATE_REQUEST_TOOL = "create_request";
-export const LIST_REQUESTS_TOOL = "list_requests";
-export const UPDATE_REQUEST_TOOL = "update_request";
+export const SEND_PROPOSAL_TOOL = "send_proposal";
+export const LIST_INBOX_TOOL = "list_inbox";
+export const UPDATE_INBOX_ITEM_TOOL = "update_inbox_item";
 export const CREATE_TASK_TOOL = "create_task";
 export const UPDATE_TASK_TOOL = "update_task";
 export const LIST_TASKS_TOOL = "list_tasks";
@@ -52,38 +52,39 @@ export type OrchestratorExtensionOptions = {
 export function createOrchestratorExtension(options: OrchestratorExtensionOptions): Extension {
   const now = options.now ?? (() => new Date());
 
-  const listRequests = defineTool({
-    name: LIST_REQUESTS_TOOL,
-    description: "List all current requests in the project ledger.",
+  const listInbox = defineTool({
+    name: LIST_INBOX_TOOL,
+    description:
+      "List all current items in the project inbox. Read the current record before acting on a delivery notice.",
     parameters: obj({}),
-    structuredOutputSchema: unsafe<Array<RequestRecord>>(),
+    structuredOutputSchema: unsafe<Array<InboxItem>>(),
     replay: "safe",
     execute: async (_arguments, api, context) => {
-      assertOrchestratorCapability("txtbx.requests.list", options.policy);
+      assertOrchestratorCapability("txtbx.inbox.list", options.policy);
       const records = await api.commit(
-        (tx) => listRequestRecords(tx, options.rootConversationId()),
+        (tx) => listInboxItems(tx, options.rootConversationId()),
         context,
       );
       return structuredToolResult(records);
     },
   });
 
-  const updateRequest = defineTool({
-    name: UPDATE_REQUEST_TOOL,
+  const updateInboxItemTool = defineTool({
+    name: UPDATE_INBOX_ITEM_TOOL,
     description:
-      "Set a request's triage status and optional reason. Omit the reason to clear it. Acceptance requires at least one task linked to the request.",
+      "Set an inbox proposal's triage status and optional reason. Omit the reason to clear it. Acceptance requires at least one linked task. Title and body cannot be changed.",
     parameters: obj({
-      requestId: str(),
-      status: oneOf(REQUEST_STATUSES),
+      inboxItemId: str(),
+      status: oneOf(INBOX_ITEM_STATUSES),
       statusReason: opt(str()),
     }),
-    structuredOutputSchema: unsafe<RequestRecord>(),
+    structuredOutputSchema: unsafe<InboxItem>(),
     replay: "safe",
     executionMode: "sequential",
-    execute: async ({ requestId, ...decision }, api, context) => {
-      assertOrchestratorCapability("txtbx.request.update", options.policy);
+    execute: async ({ inboxItemId, ...decision }, api, context) => {
+      assertOrchestratorCapability("txtbx.inbox.update", options.policy);
       const record = await api.commit(
-        (tx) => updateRequestRecord(tx, options.rootConversationId(), requestId, decision, now()),
+        (tx) => updateInboxItem(tx, options.rootConversationId(), inboxItemId, decision, now()),
         context,
       );
       return structuredToolResult(record);
@@ -92,8 +93,9 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
 
   const createTask = defineTool({
     name: CREATE_TASK_TOOL,
-    description: "Record a result to achieve as a new open task, optionally linked to requests.",
-    parameters: obj({ title: str(), description: opt(str()), requestIds: opt(arr(str())) }),
+    description:
+      "Record a result to achieve as a new open task. Optionally link proposals in this project's inbox using inboxItemIds.",
+    parameters: obj({ title: str(), description: opt(str()), inboxItemIds: opt(arr(str())) }),
     structuredOutputSchema: unsafe<TaskRecord>(),
     replay: "safe",
     executionMode: "sequential",
@@ -115,12 +117,12 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const updateTask = defineTool({
     name: UPDATE_TASK_TOOL,
     description:
-      "Update a task by ID. Omit fields to leave them unchanged. If supplied, requestIds replaces all links, but an accepted request must keep at least one linked task. Only done tasks have a result. A done or cancelled task cannot change status.",
+      "Update a task by ID. Omit fields to leave them unchanged. If supplied, inboxItemIds replaces all links, but an accepted proposal must keep at least one linked task. Only done tasks have a result. A done or cancelled task cannot change status.",
     parameters: obj({
       taskId: str(),
       title: opt(str()),
       description: opt(str()),
-      requestIds: opt(arr(str())),
+      inboxItemIds: opt(arr(str())),
       status: opt(oneOf(TASK_STATUSES)),
       result: opt(str()),
     }),
@@ -308,8 +310,8 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
     name: "txtbx-orchestrator",
     tasks: [options.workerProvider.task],
     tools: [
-      listRequests,
-      updateRequest,
+      listInbox,
+      updateInboxItemTool,
       createTask,
       updateTask,
       listTasks,
@@ -321,7 +323,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
       section(
         "txtbx-orchestrator",
         () =>
-          "The orchestrator triages requests, manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself.",
+          "The orchestrator triages inbox proposals, manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself.",
       ),
     ],
   });
@@ -331,22 +333,23 @@ export function createWorkerExtension(options: {
   readonly rootConversation: () => Conversation;
   readonly now: () => Date;
 }): Extension {
-  const createRequest = defineTool({
-    name: CREATE_REQUEST_TOOL,
+  const sendProposal = defineTool({
+    name: SEND_PROPOSAL_TOOL,
     description:
-      "File an out-of-scope issue for the orchestrator to triage. Include only the context needed to judge it.",
-    parameters: obj({ title: str(), description: opt(str()) }),
-    structuredOutputSchema: unsafe<RequestRecord>(),
+      "Send an out-of-scope finding to this project's inbox as a proposal. Include only the context needed for triage. Do not expand the current assignment.",
+    parameters: obj({ title: str(), body: opt(str()) }),
+    structuredOutputSchema: unsafe<InboxItem>(),
     replay: "safe",
+    executionMode: "sequential",
     execute: async (input, api, context) => {
       // Commit from the child tool without joining the host admission queue: an
       // abort there may be waiting for the delegate and its children to exit.
       const record = await api.commit(
         (tx) =>
-          admitRequest(
+          createInboxItem(
             tx,
             options.rootConversation(),
-            input,
+            { ...input, type: "proposal" },
             options.now(),
             `worker-tool:${api.taskId}`,
           ),
@@ -358,7 +361,7 @@ export function createWorkerExtension(options: {
 
   return defineExtension({
     name: "txtbx-worker",
-    tools: [createRequest],
+    tools: [sendProposal],
     sections: [
       section(
         "txtbx-worker",
@@ -383,8 +386,8 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {
-          const isRequestCreation = call.name === CREATE_REQUEST_TOOL;
-          if (!isRequestCreation && !isToolCapability(call.name)) {
+          const isSendProposal = call.name === SEND_PROPOSAL_TOOL;
+          if (!isSendProposal && !isToolCapability(call.name)) {
             return { block: `workers may not call ${call.name}` };
           }
           const work = (await api.snapshot(WorkDoc, api.conversationId, context))?.work;
@@ -395,7 +398,7 @@ export function createCapabilityGuardExtension(options: CapabilityGuardOptions):
             {
               id: call.id,
               principal: { kind: "worker", id: work.id, workId: work.id },
-              capability: isRequestCreation ? "txtbx.request.create" : call.name,
+              capability: isSendProposal ? "txtbx.inbox.send_proposal" : call.name,
               arguments: {},
               requestedAt: new Date().toISOString(),
             },

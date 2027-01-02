@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
-  CreateRequestRequestSchema,
+  CreateInboxItemRequestSchema,
   InvokeRequestSchema,
   JsonObjectSchema,
   LogoutRequestSchema,
@@ -33,7 +33,7 @@ import type {
 } from "@txtbx/protocol";
 import {
   LegacyRunPromptUnavailableError,
-  RequestCreationConflictError,
+  InboxCreationConflictError,
   RunRequestConflictError,
   SurfaceToolLookupError,
 } from "@txtbx/runtime-pi";
@@ -59,7 +59,7 @@ const HEARTBEAT_MS = 15_000;
 const SHUTDOWN_GRACE_MS = 3000;
 
 type Mutation =
-  | { event: "invoke" | "create_request" }
+  | { event: "invoke" | "create_inbox_item" }
   | { event: ApprovalAction; encodedApprovalId: string };
 type EventLog =
   | TimelineLog<TimelineItem, { ledger: TxtbxLedger }>
@@ -203,15 +203,15 @@ export async function startDaemon({
     return (mainRuntime ??= openMainChat(mainDatabase, {
       listProjects: registry.list,
       createProject: (input, signal) => registry.create(input, signal),
-      async listRequests(projectId) {
-        return (await runtimeFor(requireProject(projectId))).listRequests();
+      async listProjectInbox(projectId) {
+        return (await runtimeFor(requireProject(projectId))).listInbox();
       },
-      async createRequest(projectId, input, signal) {
+      async sendToProject(projectId, input, signal) {
         signal?.throwIfAborted();
         // Opening the runtime is shared with other callers; only the write is cancellable.
         const runtime = await runtimeFor(requireProject(projectId));
         signal?.throwIfAborted();
-        return runtime.createRequest(input, { source: "main-chat", signal });
+        return runtime.createInboxItem(input, { source: "main-tool", signal });
       },
     }).catch((error: unknown) => {
       mainRuntime = undefined;
@@ -322,7 +322,7 @@ export async function startDaemon({
         message = error.message;
       } else if (
         error instanceof RunRequestConflictError ||
-        error instanceof RequestCreationConflictError
+        error instanceof InboxCreationConflictError
       ) {
         status = 409;
         message = error.message;
@@ -372,14 +372,14 @@ export async function startDaemon({
         return;
       }
       const body = await handleMutation(runtime, request, mutation);
-      return { body, status: mutation.event === "create_request" ? 201 : 200 };
+      return { body, status: mutation.event === "create_inbox_item" ? 201 : 200 };
     }
     if (request.method === "GET") {
       if (path === "/tasks") {
         return { body: await (await runtimeFor(project)).listTasks() };
       }
-      if (path === "/requests") {
-        return { body: await (await runtimeFor(project)).listRequests() };
+      if (path === "/inbox") {
+        return { body: await (await runtimeFor(project)).listInbox() };
       }
       const [, encodedWorkId, kind] = /^\/works\/([^/]+)\/(events|timeline)$/.exec(path) ?? [];
       if (encodedWorkId !== undefined && kind === "events") {
@@ -675,8 +675,8 @@ function matchMutation(method: string | undefined, path: string): Mutation | und
   if (method !== "POST") {
     return undefined;
   }
-  if (path === "/requests") {
-    return { event: "create_request" };
+  if (path === "/inbox") {
+    return { event: "create_inbox_item" };
   }
   if (path === "/invoke") {
     return { event: "invoke" };
@@ -690,15 +690,19 @@ function matchMutation(method: string | undefined, path: string): Mutation | und
 
 async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, mutation: Mutation) {
   switch (mutation.event) {
-    case "create_request": {
-      const parsed = safeParseWire(CreateRequestRequestSchema, await readJsonObject(request));
+    case "create_inbox_item": {
+      const input = await readJsonObject(request);
+      if (Object.hasOwn(input, "relatedId")) {
+        throw new HttpError(400, "relatedId is not allowed on public inbox creation");
+      }
+      const parsed = safeParseWire(CreateInboxItemRequestSchema, input);
       if (!parsed.success) {
         throw new HttpError(
           400,
-          "request creation requires a nonempty title and optional string description and requestId",
+          "inbox item creation requires type 'proposal', a nonempty title, and optional string body and creationKey",
         );
       }
-      return runtime.createRequest(parsed.data);
+      return runtime.createInboxItem(parsed.data);
     }
     case "invoke": {
       const parsed = safeParseWire(InvokeRequestSchema, await readJsonObject(request));

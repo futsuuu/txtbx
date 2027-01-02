@@ -4,52 +4,56 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc } from "@earendil-works/pi-durable";
-import { parseWire, RequestRecordSchema, TaskRecordSchema } from "@txtbx/protocol";
+import { parseWire, InboxItemSchema, TaskRecordSchema } from "@txtbx/protocol";
 import { expect, it } from "vite-plus/test";
 import {
-  CREATE_REQUEST_TOOL,
+  SEND_PROPOSAL_TOOL,
   CREATE_TASK_TOOL,
   createMemoryStorage,
   DELEGATE_WORKER_TOOL,
   DEMO_MODEL,
-  LIST_REQUESTS_TOOL,
+  LIST_INBOX_TOOL,
   openTxtbxRuntime,
-  UPDATE_REQUEST_TOOL,
+  UPDATE_INBOX_ITEM_TOOL,
   UPDATE_TASK_TOOL,
 } from "../src/index.ts";
 
-it("requires a linked task to accept a request and supports links in both task tools", async ({
+it("requires a linked task to accept a proposal and supports links in both task tools", async ({
   onTestFinished,
 }) => {
   const { faux, runtime } = await openRuntime();
   onTestFinished(() => runtime.close());
   faux.setResponses([fauxAssistantMessage("Read later"), fauxAssistantMessage("Read later")]);
-  const first = await runtime.createRequest({
+  const first = await runtime.createInboxItem({
+    type: "proposal",
     title: "Improve export",
-    description: "Export is slow",
+    body: "Export is slow",
   });
-  const second = await runtime.createRequest({ title: "Improve import" });
+  const second = await runtime.createInboxItem({ type: "proposal", title: "Improve import" });
   await runtime.root.waitForIdle(BACKGROUND_CONTEXT);
 
   let taskId = "";
   faux.setResponses([
-    call(LIST_REQUESTS_TOOL),
+    call(LIST_INBOX_TOOL),
     (transcript) => {
-      expect(JSON.parse(resultText(transcript, LIST_REQUESTS_TOOL))).toEqual([first, second]);
-      return call(UPDATE_REQUEST_TOOL, { requestId: first.id, status: "accepted" });
+      expect(JSON.parse(resultText(transcript, LIST_INBOX_TOOL))).toEqual([first, second]);
+      return call(UPDATE_INBOX_ITEM_TOOL, { inboxItemId: first.id, status: "accepted" });
     },
     (transcript) => {
-      expect(resultText(transcript, UPDATE_REQUEST_TOOL, true)).toContain(
+      expect(resultText(transcript, UPDATE_INBOX_ITEM_TOOL, true)).toContain(
         "must have a linked task",
       );
-      return call(CREATE_TASK_TOOL, { title: "Speed up JSON", requestIds: [first.id, second.id] });
+      return call(CREATE_TASK_TOOL, {
+        title: "Speed up JSON",
+        inboxItemIds: [first.id, second.id],
+      });
     },
     (transcript) => {
       const task = parseWire(
         TaskRecordSchema,
         JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
       );
-      expect(task.requestIds).toEqual([first.id, second.id]);
+      expect(task.inboxItemIds).toEqual([first.id, second.id]);
       taskId = task.id;
       return call(CREATE_TASK_TOOL, { title: "Measure export time" });
     },
@@ -58,106 +62,108 @@ it("requires a linked task to accept a request and supports links in both task t
         TaskRecordSchema,
         JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
       );
-      expect(task.requestIds).toEqual([]);
-      return call(UPDATE_TASK_TOOL, { taskId: task.id, requestIds: [first.id] });
+      expect(task.inboxItemIds).toEqual([]);
+      return call(UPDATE_TASK_TOOL, { taskId: task.id, inboxItemIds: [first.id] });
     },
     (transcript) => {
       expect(JSON.parse(resultText(transcript, UPDATE_TASK_TOOL))).toMatchObject({
-        requestIds: [first.id],
+        inboxItemIds: [first.id],
       });
-      return call(UPDATE_REQUEST_TOOL, { requestId: first.id, status: "accepted" });
+      return call(UPDATE_INBOX_ITEM_TOOL, { inboxItemId: first.id, status: "accepted" });
     },
-    () => call(UPDATE_REQUEST_TOOL, { requestId: second.id, status: "accepted" }),
+    () => call(UPDATE_INBOX_ITEM_TOOL, { inboxItemId: second.id, status: "accepted" }),
     fauxAssistantMessage("Triaged"),
   ]);
-  const result = await runtime.run("Triage both requests");
+  const result = await runtime.run("Triage both proposals");
   expect(result.answer).toBe("Triaged");
   const acceptedFirst = { ...first, status: "accepted", updatedAt: expect.any(String) };
   const acceptedSecond = { ...second, status: "accepted", updatedAt: expect.any(String) };
-  expect(Object.values(result.ledger.requests)).toEqual([acceptedFirst, acceptedSecond]);
-  expect(result.ledger.tasks[taskId]?.requestIds).toEqual([first.id, second.id]);
+  expect(Object.values(result.ledger.inbox)).toEqual([acceptedFirst, acceptedSecond]);
+  expect(result.ledger.tasks[taskId]?.inboxItemIds).toEqual([first.id, second.id]);
   expect(
     (await runtime.timeline.page())?.events.flatMap(({ item }) =>
-      item.type === "request" ? [item.record] : [],
+      item.type === "inbox.item" ? [item.record] : [],
     ),
   ).toEqual([first, second, acceptedFirst, acceptedSecond]);
 });
 
 it.for(["declined", "open"] as const)(
-  "protects the last link on an accepted request until it becomes %s",
+  "protects the last link on an accepted proposal until it becomes %s",
   async (status, { onTestFinished }) => {
     const { faux, runtime } = await openRuntime();
     onTestFinished(() => runtime.close());
     faux.setResponses([fauxAssistantMessage("Read later")]);
-    const request = await runtime.createRequest({ title: "Improve export" });
+    const proposal = await runtime.createInboxItem({ type: "proposal", title: "Improve export" });
     await runtime.root.waitForIdle(BACKGROUND_CONTEXT);
 
     let firstTaskId = "";
     let secondTaskId = "";
     faux.setResponses([
-      call(CREATE_TASK_TOOL, { title: "Export task", requestIds: [request.id] }),
+      call(CREATE_TASK_TOOL, { title: "Export task", inboxItemIds: [proposal.id] }),
       (transcript) => {
         firstTaskId = parseWire(
           TaskRecordSchema,
           JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
         ).id;
-        return call(UPDATE_REQUEST_TOOL, { requestId: request.id, status: "accepted" });
+        return call(UPDATE_INBOX_ITEM_TOOL, { inboxItemId: proposal.id, status: "accepted" });
       },
       (transcript) => {
-        expect(JSON.parse(resultText(transcript, UPDATE_REQUEST_TOOL))).toMatchObject({
+        expect(JSON.parse(resultText(transcript, UPDATE_INBOX_ITEM_TOOL))).toMatchObject({
           status: "accepted",
         });
-        return call(UPDATE_TASK_TOOL, { taskId: firstTaskId, title: "Renamed", requestIds: [] });
+        return call(UPDATE_TASK_TOOL, { taskId: firstTaskId, title: "Renamed", inboxItemIds: [] });
       },
       (transcript) => {
         expect(resultText(transcript, UPDATE_TASK_TOOL, true)).toContain(
           "must keep at least one linked task",
         );
-        return call(CREATE_TASK_TOOL, { title: "Second task", requestIds: [request.id] });
+        return call(CREATE_TASK_TOOL, { title: "Second task", inboxItemIds: [proposal.id] });
       },
       (transcript) => {
         secondTaskId = parseWire(
           TaskRecordSchema,
           JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
         ).id;
-        return call(UPDATE_TASK_TOOL, { taskId: firstTaskId, requestIds: [] });
+        return call(UPDATE_TASK_TOOL, { taskId: firstTaskId, inboxItemIds: [] });
       },
       (transcript) => {
         expect(JSON.parse(resultText(transcript, UPDATE_TASK_TOOL))).toMatchObject({
           title: "Export task",
-          requestIds: [],
+          inboxItemIds: [],
         });
-        return call(UPDATE_REQUEST_TOOL, { requestId: request.id, status });
+        return call(UPDATE_INBOX_ITEM_TOOL, { inboxItemId: proposal.id, status });
       },
       async (transcript) => {
-        expect(JSON.parse(resultText(transcript, UPDATE_REQUEST_TOOL))).toMatchObject({ status });
+        expect(JSON.parse(resultText(transcript, UPDATE_INBOX_ITEM_TOOL))).toMatchObject({
+          status,
+        });
         expect(
-          (await runtime.listTasks()).find(({ id }) => id === secondTaskId)?.requestIds,
-        ).toEqual([request.id]);
-        return call(UPDATE_TASK_TOOL, { taskId: secondTaskId, requestIds: [] });
+          (await runtime.listTasks()).find(({ id }) => id === secondTaskId)?.inboxItemIds,
+        ).toEqual([proposal.id]);
+        return call(UPDATE_TASK_TOOL, { taskId: secondTaskId, inboxItemIds: [] });
       },
       fauxAssistantMessage("Updated links"),
     ]);
-    const result = await runtime.run("Triage the request and update its links");
+    const result = await runtime.run("Triage the proposal and update its links");
     expect(result.answer).toBe("Updated links");
-    expect(result.ledger.requests[request.id]?.status).toBe(status);
-    expect(result.ledger.tasks[secondTaskId]?.requestIds).toEqual([]);
+    expect(result.ledger.inbox[proposal.id]?.status).toBe(status);
+    expect(result.ledger.tasks[secondTaskId]?.inboxItemIds).toEqual([]);
     expect(
       (await runtime.timeline.page())?.events.flatMap(({ item }) =>
-        item.type === "task" ? [item.record.requestIds] : [],
+        item.type === "task" ? [item.record.inboxItemIds] : [],
       ),
-    ).toEqual([[request.id], [request.id], [], []]);
+    ).toEqual([[proposal.id], [proposal.id], [], []]);
   },
 );
 
-it("rejects unknown request IDs when creating or updating a task", async ({ onTestFinished }) => {
+it("rejects unknown proposal IDs when creating or updating a task", async ({ onTestFinished }) => {
   const { faux, runtime } = await openRuntime();
   onTestFinished(() => runtime.close());
   faux.setResponses([
-    call(CREATE_TASK_TOOL, { title: "Invalid", requestIds: ["constructor"] }),
+    call(CREATE_TASK_TOOL, { title: "Invalid", inboxItemIds: ["constructor"] }),
     (transcript) => {
       expect(resultText(transcript, CREATE_TASK_TOOL, true)).toContain(
-        "unknown request: constructor",
+        "unknown inbox item: constructor",
       );
       return call(CREATE_TASK_TOOL, { title: "Standalone" });
     },
@@ -166,23 +172,23 @@ it("rejects unknown request IDs when creating or updating a task", async ({ onTe
         TaskRecordSchema,
         JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
       );
-      return call(UPDATE_TASK_TOOL, { taskId: task.id, requestIds: ["request-missing"] });
+      return call(UPDATE_TASK_TOOL, { taskId: task.id, inboxItemIds: ["inbox-missing"] });
     },
     (transcript) => {
       expect(resultText(transcript, UPDATE_TASK_TOOL, true)).toContain(
-        "unknown request: request-missing",
+        "unknown inbox item: inbox-missing",
       );
       return fauxAssistantMessage("Rejected both links");
     },
   ]);
-  const result = await runtime.run("Try to link nonexistent requests");
+  const result = await runtime.run("Try to link nonexistent proposals");
   expect(result.answer).toBe("Rejected both links");
   expect(Object.values(result.ledger.tasks)).toMatchObject([
-    { title: "Standalone", requestIds: [] },
+    { title: "Standalone", inboxItemIds: [] },
   ]);
 });
 
-it("returns the current request on replay, including its decline reason", async ({
+it("returns the current proposal on replay, including its decline reason", async ({
   onTestFinished,
 }) => {
   let currentTime = new Date("2027-01-01T00:00:00Z");
@@ -190,47 +196,48 @@ it("returns the current request on replay, including its decline reason", async 
   onTestFinished(() => runtime.close());
   faux.setResponses([fauxAssistantMessage("Read later")]);
   const submission = {
+    type: "proposal" as const,
     title: "Add PDF export",
-    description: "For printing",
-    requestId: "pdf-export",
+    body: "For printing",
+    creationKey: "pdf-export",
   };
-  const request = await runtime.createRequest(submission);
+  const proposal = await runtime.createInboxItem(submission);
   await runtime.root.waitForIdle(BACKGROUND_CONTEXT);
 
   currentTime = new Date("2027-01-02T00:00:00Z");
   faux.setResponses([
-    call(UPDATE_REQUEST_TOOL, {
-      requestId: request.id,
+    call(UPDATE_INBOX_ITEM_TOOL, {
+      inboxItemId: proposal.id,
       status: "declined",
       statusReason: "Already supported",
     }),
     fauxAssistantMessage("Declined"),
   ]);
-  const result = await runtime.run("Decline the duplicate request");
+  const result = await runtime.run("Decline the duplicate proposal");
   const declined = {
-    ...request,
+    ...proposal,
     status: "declined",
     statusReason: "Already supported",
     updatedAt: currentTime.toISOString(),
   };
-  expect(result.ledger.requests[request.id]).toEqual(declined);
-  expect(await runtime.createRequest({ ...submission, title: "  Add PDF export  " })).toEqual(
+  expect(result.ledger.inbox[proposal.id]).toEqual(declined);
+  expect(await runtime.createInboxItem({ ...submission, title: "  Add PDF export  " })).toEqual(
     declined,
   );
   expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
   expect(
     (await runtime.timeline.page())?.events.flatMap(({ item }) =>
-      item.type === "request" ? [item.record] : [],
+      item.type === "inbox.item" ? [item.record] : [],
     ),
-  ).toEqual([request, declined]);
+  ).toEqual([proposal, declined]);
 });
 
-it("lets a worker with no coding grants file a request, then triages it in a follow-up turn", async ({
+it("lets a worker with no coding grants send a proposal, then triages it in a follow-up turn", async ({
   onTestFinished,
 }) => {
   const { faux, runtime, worker } = await openRuntime();
   let filed: (() => void) | undefined;
-  const requestFiled = new Promise<void>((resolve) => {
+  const proposalSent = new Promise<void>((resolve) => {
     filed = resolve;
   });
   onTestFinished(async () => {
@@ -238,28 +245,32 @@ it("lets a worker with no coding grants file a request, then triages it in a fol
     await runtime.close();
   });
   const title = "Export sometimes hangs";
-  const description = "Reproduced with an empty folder";
-  let requestId = "";
+  const body = "Reproduced with an empty folder";
+  let inboxItemId = "";
   worker.setResponses([
-    call(CREATE_REQUEST_TOOL, { title, description }),
+    call(SEND_PROPOSAL_TOOL, { title, body }),
     async (transcript) => {
-      const request = parseWire(
-        RequestRecordSchema,
-        JSON.parse(resultText(transcript, CREATE_REQUEST_TOOL)),
+      const proposal = parseWire(
+        InboxItemSchema,
+        JSON.parse(resultText(transcript, SEND_PROPOSAL_TOOL)),
       );
-      expect(request).toMatchObject({ title, description, status: "open" });
-      requestId = request.id;
-      expect(await runtime.listRequests()).toEqual([request]);
-      const inbox = await runtime.harness.snapshot(InboxDoc, runtime.root.id, BACKGROUND_CONTEXT);
-      expect(inbox?.items).toMatchObject([
-        { mode: "followUp", content: expect.stringContaining(request.id) },
+      expect(proposal).toMatchObject({ type: "proposal", title, body, status: "open" });
+      inboxItemId = proposal.id;
+      expect(await runtime.listInbox()).toEqual([proposal]);
+      const piInbox = await runtime.harness.snapshot(InboxDoc, runtime.root.id, BACKGROUND_CONTEXT);
+      expect(piInbox?.items).toMatchObject([
+        {
+          mode: "followUp",
+          content: `New txtbx inbox item: ${proposal.id}. Use list_inbox to read it.`,
+          entry: { kind: "txtbx.inbox-item-created", data: { inboxItemId: proposal.id } },
+        },
       ]);
       filed?.();
-      return call(LIST_REQUESTS_TOOL);
+      return call(LIST_INBOX_TOOL);
     },
     (transcript) => {
-      // The worker can file but cannot read the project request list.
-      resultText(transcript, LIST_REQUESTS_TOOL, true);
+      // The worker can send proposals but cannot read the project inbox.
+      resultText(transcript, LIST_INBOX_TOOL, true);
       return fauxAssistantMessage(
         JSON.stringify({
           status: "completed",
@@ -274,10 +285,10 @@ it("lets a worker with no coding grants file a request, then triages it in a fol
   faux.setResponses([
     call(DELEGATE_WORKER_TOOL, { objective: "Review the import behavior", capabilities: [] }),
     async ({ messages }) => {
-      await requestFiled;
+      await proposalSent;
       expect(
         messages.some(
-          (message) => message.role === "user" && String(message.content).includes(requestId),
+          (message) => message.role === "user" && String(message.content).includes(inboxItemId),
         ),
       ).toBe(false);
       return fauxAssistantMessage("Import review complete");
@@ -285,18 +296,18 @@ it("lets a worker with no coding grants file a request, then triages it in a fol
     ({ messages }) => {
       const notice = messages.at(-1);
       assert(notice?.role === "user" && typeof notice.content === "string");
-      expect(notice.content).toContain(requestId);
-      expect(notice.content).toContain("list_requests");
+      expect(notice.content).toContain(inboxItemId);
+      expect(notice.content).toContain("list_inbox");
       expect(notice.content).not.toContain(title);
-      expect(notice.content).not.toContain(description);
-      return call(LIST_REQUESTS_TOOL);
+      expect(notice.content).not.toContain(body);
+      return call(LIST_INBOX_TOOL);
     },
     (transcript) => {
-      expect(JSON.parse(resultText(transcript, LIST_REQUESTS_TOOL))).toMatchObject([
-        { id: requestId, title, description },
+      expect(JSON.parse(resultText(transcript, LIST_INBOX_TOOL))).toMatchObject([
+        { id: inboxItemId, title, body },
       ]);
-      return call(UPDATE_REQUEST_TOOL, {
-        requestId,
+      return call(UPDATE_INBOX_ITEM_TOOL, {
+        inboxItemId,
         status: "declined",
         statusReason: "Duplicate",
       });
@@ -310,15 +321,15 @@ it("lets a worker with no coding grants file a request, then triages it in a fol
   expect(Object.values((await runtime.inspect()).ledger.works)).toMatchObject([
     { status: "completed" },
   ]);
-  expect(await runtime.listRequests()).toMatchObject([
-    { id: requestId, status: "declined", statusReason: "Duplicate" },
+  expect(await runtime.listInbox()).toMatchObject([
+    { id: inboxItemId, status: "declined", statusReason: "Duplicate" },
   ]);
 });
 
 async function openRuntime(now = () => new Date()) {
   const faux = fauxProvider({
     provider: DEMO_MODEL.provider,
-    models: [{ id: DEMO_MODEL.modelId, name: "Request triage" }],
+    models: [{ id: DEMO_MODEL.modelId, name: "Proposal triage" }],
   });
   const workerModel = { provider: "faux-worker", modelId: "test" };
   const worker = fauxProvider({

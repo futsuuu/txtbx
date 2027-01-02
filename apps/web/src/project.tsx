@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Composer } from "./composer.tsx";
 import { FeedControls, PartialMessage } from "./feed-controls.tsx";
 import { projectHref } from "./projects.tsx";
-import { RequestPanel } from "./request-panel.tsx";
+import { InboxPanel } from "./inbox-panel.tsx";
 import { RootItem } from "./root-item.tsx";
 import { TaskPanel } from "./task-panel.tsx";
 import { isRunning } from "./timeline-state.ts";
@@ -29,7 +29,7 @@ function ProjectWorkspace(props: { projectPath: string }) {
   const workRunning = createMemo(() =>
     [...feed.state().works.values()].some(({ status }) => status === "running"),
   );
-  const requests = createMemo(() => feed.state().requests);
+  const inbox = createMemo(() => feed.state().inbox);
   const tasks = createMemo(() => feed.state().tasks);
   const [selectedWorkId, selectWork] = createSignal<string>();
   const workRecord = createMemo(() => {
@@ -42,9 +42,9 @@ function ProjectWorkspace(props: { projectPath: string }) {
       when={feed.connection() !== "not-found"}
       fallback={<p role="status">Project not found.</p>}
     >
-      <RequestPanel
+      <InboxPanel
         projectPath={projectPath}
-        requests={requests()}
+        inbox={inbox()}
         tasks={tasks()}
         connected={feed.connected()}
         hidden={selectedWorkId() !== undefined}

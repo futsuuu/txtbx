@@ -20,10 +20,10 @@ import {
   EMPTY_LEDGER,
   JsonValueSchema,
   ListProjectsResponseSchema,
-  ListRequestsResponseSchema,
+  ListInboxResponseSchema,
   parseWire,
   ProjectRecordSchema,
-  RequestRecordSchema,
+  InboxItemSchema,
   TimelinePageSchema,
   TxtbxInspectionSchema,
   TxtbxRunResultSchema,
@@ -44,7 +44,7 @@ vi.mock(import("node:fs/promises"), async (importOriginal) => {
   return { ...fs, open: vi.fn(fs.open) };
 });
 
-it("registers a project and routes a request to its busy orchestrator through main chat", async ({
+it("registers a project and routes a proposal to its busy orchestrator through main chat", async ({
   onTestFinished,
 }) => {
   const { directory, start } = await mainChatFixture(onTestFinished);
@@ -96,46 +96,47 @@ it("registers a project and routes a request to its busy orchestrator through ma
     },
     ({ messages }) => {
       notices.push(messages.at(-1));
-      return fauxAssistantMessage("Read the request notice");
+      return fauxAssistantMessage("Read the inbox notice");
     },
   ]);
   const busy = run(targetUrl, { prompt: "Keep working in the project" });
   try {
     await started;
     const title = "Export the summary";
-    const description = "Include the totals";
+    const body = "Include the totals";
     main.setResponses([
-      call("create_request", { projectId: createdProjectId, title, description }),
+      call("send_to_project", { projectId: createdProjectId, type: "proposal", title, body }),
       (transcript) => {
-        expect(JSON.parse(resultText(transcript, "create_request"))).toMatchObject({
+        expect(JSON.parse(resultText(transcript, "send_to_project"))).toMatchObject({
           title,
-          description,
+          body,
+          type: "proposal",
           status: "open",
         });
-        return call("list_requests", { projectId: createdProjectId });
+        return call("list_project_inbox", { projectId: createdProjectId });
       },
       (transcript) => {
-        expect(JSON.parse(resultText(transcript, "list_requests"))).toEqual([
-          JSON.parse(resultText(transcript, "create_request")),
+        expect(JSON.parse(resultText(transcript, "list_project_inbox"))).toEqual([
+          JSON.parse(resultText(transcript, "send_to_project")),
         ]);
-        return fauxAssistantMessage("Request routed");
+        return fauxAssistantMessage("Proposal routed");
       },
     ]);
-    expect(await run(mainUrl, { prompt: "File the export request in Target" })).toEqual({
+    expect(await run(mainUrl, { prompt: "Send the export proposal in Target" })).toEqual({
       status: "done",
-      answer: "Request routed",
+      answer: "Proposal routed",
       ledger: EMPTY_LEDGER,
       surfaces: {},
     });
-    const [record] = parseWire(ListRequestsResponseSchema, await getJson(`${targetUrl}/requests`));
-    expect(record).toMatchObject({ title, description, status: "open" });
-    expect(await getJson(`${daemon.url}/projects/${other.id}/requests`)).toEqual([]);
+    const [record] = parseWire(ListInboxResponseSchema, await getJson(`${targetUrl}/inbox`));
+    expect(record).toMatchObject({ type: "proposal", title, body, status: "open" });
+    expect(await getJson(`${daemon.url}/projects/${other.id}/inbox`)).toEqual([]);
     const target = getRuntime(createdProjectId);
-    const notice = `New txtbx request: ${record.id}. Use list_requests to read it.`;
+    const notice = `New txtbx inbox item: ${record.id}. Use list_inbox to read it.`;
     expect(await target.runState()).toEqual({ active: true, queued: 1 });
     const timeline = parseWire(TimelinePageSchema, await getJson(`${targetUrl}/timeline`));
     expect(timeline.events.map(({ item }) => item)).toContainEqual({
-      type: "request",
+      type: "inbox.item",
       itemId: record.id,
       record,
     });
@@ -183,14 +184,19 @@ it("returns registry validation and duplicate-root failures as create_project to
   expect(await getJson(`${daemon.url}/projects`)).toEqual([project]);
 });
 
-it.for(["list_requests", "create_request"])(
+it.for(["list_project_inbox", "send_to_project"])(
   "returns an unknown project as a %s tool error",
   async (tool, { onTestFinished }) => {
     const { start } = await mainChatFixture(onTestFinished);
     const { daemon, main } = await start();
     const projectId = "missing";
     main.setResponses([
-      call(tool, tool === "list_requests" ? { projectId } : { projectId, title: "No target" }),
+      call(
+        tool,
+        tool === "list_project_inbox"
+          ? { projectId }
+          : { projectId, type: "proposal", title: "No target" },
+      ),
       (transcript) => {
         expect(resultText(transcript, tool, true)).toContain(`unknown project: ${projectId}`);
         return fauxAssistantMessage("No such project");
@@ -267,7 +273,7 @@ it("recovers a queued main-chat prompt on startup before any HTTP access", async
   expect(await restarted.getMain().timeline.page()).toEqual(history);
 });
 
-it("replays an interrupted main-chat create_request without another project record or notice", async ({
+it("replays an interrupted main-chat send_to_project without another project record or notice", async ({
   onTestFinished,
 }) => {
   const { directory, start } = await mainChatFixture(onTestFinished);
@@ -277,15 +283,17 @@ it("replays an interrupted main-chat create_request without another project reco
   const project = await registerProject(original.daemon.url, "Project", root);
   original.project.setResponses([fauxAssistantMessage("Notice received")]);
   const title = "Send once";
-  original.main.setResponses([call("create_request", { projectId: project.id, title })]);
+  original.main.setResponses([
+    call("send_to_project", { projectId: project.id, type: "proposal", title }),
+  ]);
   await getJson(`${original.daemon.url}/main/snapshot`);
-  const input = { prompt: "Send a request", requestId: "send-once" };
+  const input = { prompt: "Send a proposal", requestId: "send-once" };
   const runtime = original.getMain();
   await expect(runtime.run(input.prompt, { requestId: input.requestId })).rejects.toThrow();
   expect(await runtime.harness.closed).toMatchObject({ kind: "failed" });
   const target = original.getRuntime(project.id);
   await target.waitForIdle();
-  const [record] = await target.listRequests();
+  const [record] = await target.listInbox();
   expect(record).toMatchObject({ title, status: "open" });
   await original.daemon.close();
 
@@ -294,7 +302,7 @@ it("replays an interrupted main-chat create_request without another project reco
       main.setResponses([
         (transcript) => {
           expect(
-            parseWire(RequestRecordSchema, JSON.parse(resultText(transcript, "create_request"))),
+            parseWire(InboxItemSchema, JSON.parse(resultText(transcript, "send_to_project"))),
           ).toEqual(record);
           return fauxAssistantMessage("Already routed");
         },
@@ -306,14 +314,14 @@ it("replays an interrupted main-chat create_request without another project reco
     answer: "Already routed",
   });
   const reopened = restarted.getRuntime(project.id);
-  expect(await reopened.listRequests()).toEqual([record]);
+  expect(await reopened.listInbox()).toEqual([record]);
   expect((await reopened.timeline.page())?.events.map(({ item }) => item.type)).toEqual([
-    "request",
+    "inbox.item",
     "orchestrator.message",
   ]);
   const { messages } = await reopened.root.context(BACKGROUND_CONTEXT);
   expect(messages.filter(({ role }) => role === "user")).toMatchObject([
-    { content: `New txtbx request: ${record.id}. Use list_requests to read it.` },
+    { content: `New txtbx inbox item: ${record.id}. Use list_inbox to read it.` },
   ]);
 });
 
@@ -412,7 +420,7 @@ it("discards a staged project registration when main chat is aborted before rena
   expect(stateFiles).not.toContain("projects.json.tmp");
 });
 
-it("discards a staged request and its notice when main chat is aborted before commit", async ({
+it("discards a staged proposal and its notice when main chat is aborted before commit", async ({
   onTestFinished,
 }) => {
   const { directory, start } = await mainChatFixture(onTestFinished);
@@ -423,7 +431,7 @@ it("discards a staged request and its notice when main chat is aborted before co
   const projectUrl = `${daemon.url}/projects/${id}`;
   await getJson(`${projectUrl}/snapshot`);
   const target = getRuntime(id);
-  const createRequest = vi.spyOn(target, "createRequest");
+  const createInboxItem = vi.spyOn(target, "createInboxItem");
   const staged = latch();
   const release = latch();
   onTestFinished(release.resolve);
@@ -436,24 +444,26 @@ it("discards a staged request and its notice when main chat is aborted before co
   });
 
   const mainUrl = `${daemon.url}/main`;
-  main.setResponses([call("create_request", { projectId: id, title: "Aborted request" })]);
-  const running = run(mainUrl, { prompt: "Route a request" });
+  main.setResponses([
+    call("send_to_project", { projectId: id, type: "proposal", title: "Aborted proposal" }),
+  ]);
+  const running = run(mainUrl, { prompt: "Route a proposal" });
   try {
     await staged.promise;
-    await abortBeforeRelease(mainUrl, createRequest.mock.lastCall?.[1]?.signal, release.resolve);
+    await abortBeforeRelease(mainUrl, createInboxItem.mock.lastCall?.[1]?.signal, release.resolve);
   } finally {
     release.resolve();
   }
   expect(await running).toMatchObject({ status: "unanswered", reason: "aborted" });
   await target.waitForIdle();
-  expect(await getJson(`${projectUrl}/requests`)).toEqual([]);
+  expect(await getJson(`${projectUrl}/inbox`)).toEqual([]);
   expect(await target.runState()).toEqual({ active: false, queued: 0 });
   expect((await target.timeline.page())?.events).toEqual([]);
   const { messages } = await target.root.context(BACKGROUND_CONTEXT);
   expect(messages.filter(({ role }) => role === "user")).toEqual([]);
 });
 
-it("keeps main-chat tool creation keys separate from HTTP request IDs", async ({
+it("keeps main-chat tool creation keys separate from HTTP inbox creation keys", async ({
   onTestFinished,
 }) => {
   const { directory, start } = await mainChatFixture(onTestFinished);
@@ -464,33 +474,33 @@ it("keeps main-chat tool creation keys separate from HTTP request IDs", async ({
   const projectUrl = `${daemon.url}/projects/${id}`;
   await getJson(`${projectUrl}/snapshot`);
   const target = getRuntime(id);
-  const createRequest = vi.spyOn(target, "createRequest");
+  const createInboxItem = vi.spyOn(target, "createInboxItem");
   project.setResponses([
     fauxAssistantMessage("First notice"),
     fauxAssistantMessage("Second notice"),
   ]);
   main.setResponses([
-    call("create_request", { projectId: id, title: "From main chat" }),
+    call("send_to_project", { projectId: id, type: "proposal", title: "From main chat" }),
     (transcript) => {
-      expect(JSON.parse(resultText(transcript, "create_request"))).toMatchObject({
+      expect(JSON.parse(resultText(transcript, "send_to_project"))).toMatchObject({
         title: "From main chat",
       });
       return fauxAssistantMessage("Routed");
     },
   ]);
-  expect(await run(`${daemon.url}/main`, { prompt: "Route a request" })).toMatchObject({
+  expect(await run(`${daemon.url}/main`, { prompt: "Route a proposal" })).toMatchObject({
     status: "done",
     answer: "Routed",
   });
-  const [routed] = await target.listRequests();
-  const requestId = createRequest.mock.calls[0]?.[0].requestId;
-  assert(requestId !== undefined, "main chat did not supply a creation key");
+  const [routed] = await target.listInbox();
+  const creationKey = createInboxItem.mock.calls[0]?.[0].creationKey;
+  assert(creationKey !== undefined, "main chat did not supply a creation key");
 
-  const input = { title: "From HTTP", requestId };
-  const url = `${projectUrl}/requests`;
+  const input = { type: "proposal", title: "From HTTP", creationKey };
+  const url = `${projectUrl}/inbox`;
   const response = await post(url, input);
   expect(response.status).toBe(201);
-  const direct = parseWire(RequestRecordSchema, await response.json());
+  const direct = parseWire(InboxItemSchema, await response.json());
   expect(direct).toMatchObject({ title: input.title });
   expect(direct.id).not.toBe(routed.id);
   const retry = await post(url, input);
@@ -501,7 +511,7 @@ it("keeps main-chat tool creation keys separate from HTTP request IDs", async ({
   const { messages } = await target.root.context(BACKGROUND_CONTEXT);
   expect(messages.filter(({ role }) => role === "user")).toMatchObject(
     [routed, direct].map(({ id }) => ({
-      content: `New txtbx request: ${id}. Use list_requests to read it.`,
+      content: `New txtbx inbox item: ${id}. Use list_inbox to read it.`,
     })),
   );
 });
@@ -515,13 +525,13 @@ it("closes a project opened by a main-chat tool while daemon shutdown drains it"
   let closeProject: MockInstance<TxtbxRuntime["close"]> | undefined;
   const { daemon, main, getMain, getRuntime } = await start({
     configureProjects(projects) {
-      const list = projects.listRequests;
-      vi.spyOn(projects, "listRequests").mockImplementationOnce(async (id) => {
+      const list = projects.listProjectInbox;
+      vi.spyOn(projects, "listProjectInbox").mockImplementationOnce(async (id) => {
         lookup.resolve();
         await release.promise;
-        const requests = await list(id);
+        const items = await list(id);
         closeProject = vi.spyOn(getRuntime(id), "close");
-        return requests;
+        return items;
       });
     },
   });
@@ -544,9 +554,9 @@ it("closes a project opened by a main-chat tool while daemon shutdown drains it"
     return closed;
   });
 
-  main.setResponses([call("list_requests", { projectId: id })]);
+  main.setResponses([call("list_project_inbox", { projectId: id })]);
   // Run directly so the test exercises runtime ordering, not the HTTP drain timer.
-  const running = runtime.run("Read the project requests").catch((error: unknown) => error);
+  const running = runtime.run("Read the project inbox").catch((error: unknown) => error);
   await lookup.promise;
   await daemon.close();
   expect(await running).toMatchObject({ message: "Harness is closed" });

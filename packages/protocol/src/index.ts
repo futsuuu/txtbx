@@ -97,20 +97,33 @@ export const PrincipalSchema = readonlyOutput(
 );
 export type Principal = z.infer<typeof PrincipalSchema>;
 
-export const REQUEST_STATUSES = ["open", "accepted", "declined"] as const;
-export const RequestStatusSchema = z.enum(REQUEST_STATUSES);
-export type RequestStatus = z.infer<typeof RequestStatusSchema>;
+export const INBOX_ITEM_TYPES = ["proposal"] as const;
+export const InboxItemTypeSchema = z.enum(INBOX_ITEM_TYPES);
+export type InboxItemType = z.infer<typeof InboxItemTypeSchema>;
 
-export const RequestRecordSchema = readonlyObject({
-  id: z.string(),
+export const INBOX_ITEM_STATUSES = ["open", "accepted", "declined"] as const;
+export const InboxItemStatusSchema = z.enum(INBOX_ITEM_STATUSES);
+export type InboxItemStatus = z.infer<typeof InboxItemStatusSchema>;
+
+const inboxIdPrefix = "inbox-";
+const uuid = z.uuid();
+export const InboxItemSchema = readonlyObject({
+  id: z
+    .string()
+    .refine(
+      (id) =>
+        id.startsWith(inboxIdPrefix) && uuid.safeParse(id.slice(inboxIdPrefix.length)).success,
+      "Expected an inbox ID (inbox-<uuid>)",
+    ),
+  type: InboxItemTypeSchema,
   title: nonblank,
-  description: z.string().optional(),
-  status: RequestStatusSchema,
+  body: z.string().optional(),
+  status: InboxItemStatusSchema,
   statusReason: z.string().optional(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
 });
-export type RequestRecord = z.infer<typeof RequestRecordSchema>;
+export type InboxItem = z.infer<typeof InboxItemSchema>;
 
 export const TASK_STATUSES = ["open", "in_progress", "done", "blocked", "cancelled"] as const;
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
@@ -121,7 +134,7 @@ export const TaskRecordSchema = readonlyObject({
   title: nonblank,
   description: z.string().optional(),
   status: TaskStatusSchema,
-  requestIds: z.array(nonblank),
+  inboxItemIds: z.array(nonblank),
   createdAt: z.string(),
   updatedAt: z.string(),
   result: z.string().optional(),
@@ -277,7 +290,7 @@ function recordsById<Entry extends z.ZodType>(entry: Entry) {
 
 export const TxtbxLedgerSchema = readonlyObject({
   version: z.literal(1),
-  requests: recordsById(RequestRecordSchema),
+  inbox: recordsById(InboxItemSchema),
   tasks: recordsById(TaskRecordSchema),
   works: recordsById(WorkRecordSchema),
   approvals: recordsById(ApprovalRecordSchema),
@@ -286,7 +299,7 @@ export type TxtbxLedger = z.infer<typeof TxtbxLedgerSchema>;
 
 export const EMPTY_LEDGER: TxtbxLedger = {
   version: 1,
-  requests: {},
+  inbox: {},
   tasks: {},
   works: {},
   approvals: {},
@@ -309,7 +322,7 @@ export const TimelineItemSchema = readonlyOutput(
       text: z.string(),
     }),
     z.object({ ...itemId, type: z.literal("run.aborted") }),
-    z.object({ ...itemId, type: z.literal("request"), record: RequestRecordSchema }),
+    z.object({ ...itemId, type: z.literal("inbox.item"), record: InboxItemSchema }),
     z.object({ ...itemId, type: z.literal("task"), record: TaskRecordSchema }),
     z.object({ ...itemId, type: z.literal("work"), record: WorkRecordSchema }),
     z.object({ ...itemId, type: z.literal("surface"), artifact: SurfaceArtifactSchema }),
@@ -428,15 +441,16 @@ export const ListProjectsResponseSchema = readonlyOutput(z.array(ProjectRecordSc
 export const CreateProjectRequestSchema = readonlyObject({ name: nonblank, root: nonblank });
 export type CreateProjectRequest = z.infer<typeof CreateProjectRequestSchema>;
 
-export const CreateRequestRequestSchema = readonlyObject({
+export const CreateInboxItemRequestSchema = readonlyObject({
+  type: InboxItemTypeSchema,
   title: nonblank,
-  description: z.string().optional(),
-  requestId: z.string().optional(),
+  body: z.string().optional(),
+  creationKey: z.string().optional(),
 });
-export type CreateRequestRequest = z.infer<typeof CreateRequestRequestSchema>;
+export type CreateInboxItemRequest = z.infer<typeof CreateInboxItemRequestSchema>;
 
-export const CreateRequestResponseSchema = RequestRecordSchema;
-export const ListRequestsResponseSchema = readonlyOutput(z.array(RequestRecordSchema));
+export const CreateInboxItemResponseSchema = InboxItemSchema;
+export const ListInboxResponseSchema = readonlyOutput(z.array(InboxItemSchema));
 
 export const RunRequestSchema = readonlyObject({
   prompt: nonblank,

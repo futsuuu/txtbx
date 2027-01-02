@@ -121,7 +121,7 @@ it("manages tasks through tools and delegates linked and standalone work", async
     title: "Result shipped",
     description: "Final",
     status: "done",
-    requestIds: [],
+    inboxItemIds: [],
     result: "Delivered",
     createdAt: initialTime,
     updatedAt: updatedTime,

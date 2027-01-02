@@ -13,7 +13,7 @@ import {
 } from "@txtbx/protocol";
 import type {
   ApprovalRecord,
-  RequestRecord,
+  InboxItem,
   TaskRecord,
   TimelineCursor,
   TimelineItem,
@@ -34,7 +34,7 @@ export const rootSchemas = {
   ...mainSchemas,
   page: TimelinePageSchema,
   approval: (item: TimelineItem) => (item.type === "approval" ? item.record : undefined),
-  requestRecord: (item: TimelineItem) => (item.type === "request" ? item.record : undefined),
+  inboxItem: (item: TimelineItem) => (item.type === "inbox.item" ? item.record : undefined),
   taskRecord: (item: TimelineItem) => (item.type === "task" ? item.record : undefined),
   workRecord: (item: TimelineItem) => (item.type === "work" ? item.record : undefined),
 };
@@ -49,7 +49,7 @@ type StreamSchemas<Item> = {
   event: ZodType<Event<Item>>;
   page?: ZodType<Page<Item>>;
   approval?: (item: Item) => ApprovalRecord | undefined;
-  requestRecord?: (item: Item) => RequestRecord | undefined;
+  inboxItem?: (item: Item) => InboxItem | undefined;
   taskRecord?: (item: Item) => TaskRecord | undefined;
   workRecord?: (item: Item) => WorkRecord | undefined;
   root?: boolean;
@@ -186,14 +186,14 @@ export function subscribeTimeline<Item extends { readonly itemId: string }>(
       }
       if (event.cursor.seq > applied.seq) {
         const approval = schemas.approval?.(event.item);
-        const requestRecord = schemas.requestRecord?.(event.item);
+        const inboxItem = schemas.inboxItem?.(event.item);
         const taskRecord = schemas.taskRecord?.(event.item);
         const workRecord = schemas.workRecord?.(event.item);
         apply({
           type: "timeline",
           event,
           ...(approval === undefined ? {} : { approval }),
-          ...(requestRecord === undefined ? {} : { requestRecord }),
+          ...(inboxItem === undefined ? {} : { inboxItem }),
           ...(taskRecord === undefined ? {} : { taskRecord }),
           ...(workRecord === undefined ? {} : { workRecord }),
         });

@@ -39,9 +39,9 @@ export const RunRequestsDoc = defineDoc<Record<string, string>>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 32,
 });
 
-// Bind creation keys to requests in the same commit that admits their notices.
-export const RequestCreationKeysDoc = defineDoc<Record<string, string>>({
-  kind: "txtbx.request-creation-keys",
+// Bind creation keys to inbox items in the same commit that admits their notices.
+export const InboxCreationKeysDoc = defineDoc<Record<string, string>>({
+  kind: "txtbx.inbox-creation-keys",
   version: 1,
   scope: "conversation",
   history: "latest",

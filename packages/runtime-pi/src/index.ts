@@ -4,14 +4,14 @@ export {
   createCapabilityGuardExtension,
   createOrchestratorExtension,
   createWorkerExtension,
-  CREATE_REQUEST_TOOL,
   CREATE_TASK_TOOL,
   DELEGATE_WORKER_TOOL,
-  LIST_REQUESTS_TOOL,
+  LIST_INBOX_TOOL,
   LIST_TASKS_TOOL,
   LIST_WORKS_TOOL,
   PUBLISH_SURFACE_TOOL,
-  UPDATE_REQUEST_TOOL,
+  SEND_PROPOSAL_TOOL,
+  UPDATE_INBOX_ITEM_TOOL,
   UPDATE_TASK_TOOL,
   type OrchestratorExtensionOptions,
 } from "./extensions.ts";
@@ -29,9 +29,13 @@ export {
   type TxtbxRuntime,
   type TxtbxRuntimeOptions,
 } from "./harness.ts";
-export { type MainChatProjects } from "./main-chat.ts";
+export {
+  LIST_PROJECT_INBOX_TOOL,
+  SEND_TO_PROJECT_TOOL,
+  type MainChatProjects,
+} from "./main-chat.ts";
 export { ORCHESTRATOR_INSTRUCTIONS, WORKER_INSTRUCTIONS } from "./prompts.ts";
-export { RequestCreationConflictError } from "./requests.ts";
+export { InboxCreationConflictError } from "./inbox.ts";
 export type { TimelineLog } from "./timeline.ts";
 export {
   PiDurableWorkerProvider,

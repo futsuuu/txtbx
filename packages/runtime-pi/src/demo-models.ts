@@ -87,8 +87,8 @@ export function createScriptedDemoModels({
       if (last.content.startsWith(WORK_FINISHED_NOTICE)) {
         return call(LIST_WORKS_TOOL);
       }
-      if (last.content.startsWith("New txtbx request:")) {
-        return fauxAssistantMessage("Request received.");
+      if (last.content.startsWith("New txtbx inbox item:")) {
+        return fauxAssistantMessage("Proposal received.");
       }
       if (last.content.startsWith("You are a txtbx worker.")) {
         return call("read", { path: "README.md" });

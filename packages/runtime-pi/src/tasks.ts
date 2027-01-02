@@ -8,7 +8,7 @@ import { appendTimeline } from "./timeline.ts";
 type CreateTaskInput = {
   title: string;
   description?: string | undefined;
-  requestIds?: Array<string> | undefined;
+  inboxItemIds?: Array<string> | undefined;
 };
 
 type UpdateTaskInput = Partial<CreateTaskInput> & {
@@ -29,7 +29,7 @@ export async function createTaskRecord(
     title: normalizeTitle(input.title),
     ...(input.description === undefined ? {} : { description: input.description }),
     status: "open",
-    requestIds: await validateRequestIds(tx, conversationId, input.requestIds ?? []),
+    inboxItemIds: await validateInboxItemIds(tx, conversationId, input.inboxItemIds ?? []),
     createdAt: timestamp,
     updatedAt: timestamp,
   };
@@ -63,32 +63,34 @@ export async function updateTaskRecord(
     throw new TxtbxValidationError(["only done tasks may have a result"]);
   }
   const result = status === "done" ? (input.result ?? previous.result) : undefined;
-  const requestIds =
-    input.requestIds === undefined
-      ? previous.requestIds
-      : await validateRequestIds(tx, conversationId, input.requestIds);
+  const inboxItemIds =
+    input.inboxItemIds === undefined
+      ? previous.inboxItemIds
+      : await validateInboxItemIds(tx, conversationId, input.inboxItemIds);
   if (
     title === previous.title &&
     description === previous.description &&
     status === previous.status &&
     result === previous.result &&
-    isDeepStrictEqual(requestIds, previous.requestIds)
+    isDeepStrictEqual(inboxItemIds, previous.inboxItemIds)
   ) {
     return previous;
   }
-  const removedRequestIds =
-    input.requestIds === undefined
+  const removedInboxItemIds =
+    input.inboxItemIds === undefined
       ? []
-      : previous.requestIds.filter((id) => !requestIds.includes(id));
-  if (removedRequestIds.length > 0) {
-    const { requests, tasks } = await tx.doc(LedgerDoc, conversationId);
-    for (const requestId of removedRequestIds) {
+      : previous.inboxItemIds.filter((id) => !inboxItemIds.includes(id));
+  if (removedInboxItemIds.length > 0) {
+    const { inbox, tasks } = await tx.doc(LedgerDoc, conversationId);
+    for (const inboxItemId of removedInboxItemIds) {
       if (
-        requests[requestId]?.status === "accepted" &&
-        !Object.values(tasks).some((task) => task.id !== id && task.requestIds.includes(requestId))
+        inbox[inboxItemId]?.status === "accepted" &&
+        !Object.values(tasks).some(
+          (task) => task.id !== id && task.inboxItemIds.includes(inboxItemId),
+        )
       ) {
         throw new TxtbxValidationError([
-          `request ${requestId} is accepted and must keep at least one linked task`,
+          `proposal ${inboxItemId} is accepted and must keep at least one linked task`,
         ]);
       }
     }
@@ -98,7 +100,7 @@ export async function updateTaskRecord(
     title,
     ...(description === undefined ? {} : { description }),
     status,
-    requestIds,
+    inboxItemIds,
     createdAt: previous.createdAt,
     updatedAt: now.toISOString(),
     ...(result === undefined ? {} : { result }),
@@ -110,7 +112,7 @@ export async function updateTaskRecord(
 export async function readTask(tx: Tx, conversationId: ConversationId, id: string) {
   const { tasks } = await tx.doc(LedgerDoc, conversationId);
   const task = Object.hasOwn(tasks, id) ? tasks[id] : undefined;
-  return task === undefined ? undefined : { ...task, requestIds: [...task.requestIds] };
+  return task === undefined ? undefined : { ...task, inboxItemIds: [...task.inboxItemIds] };
 }
 
 export async function listTaskRecords(
@@ -118,7 +120,7 @@ export async function listTaskRecords(
   conversationId: ConversationId,
 ): Promise<Array<TaskRecord>> {
   const { tasks } = await tx.doc(LedgerDoc, conversationId);
-  return Object.values(tasks).map((task) => ({ ...task, requestIds: [...task.requestIds] }));
+  return Object.values(tasks).map((task) => ({ ...task, inboxItemIds: [...task.inboxItemIds] }));
 }
 
 async function saveTask(tx: Tx, conversationId: ConversationId, record: TaskRecord) {
@@ -127,17 +129,17 @@ async function saveTask(tx: Tx, conversationId: ConversationId, record: TaskReco
   await appendTimeline(tx, conversationId, { type: "task", itemId: record.id, record });
 }
 
-async function validateRequestIds(tx: Tx, conversationId: ConversationId, ids: Array<string>) {
-  const requestIds = [...new Set(ids)];
-  if (requestIds.length > 0) {
-    const { requests } = await tx.doc(LedgerDoc, conversationId);
-    for (const id of requestIds) {
-      if (!Object.hasOwn(requests, id)) {
-        throw new TxtbxValidationError([`unknown request: ${id}`]);
+async function validateInboxItemIds(tx: Tx, conversationId: ConversationId, ids: Array<string>) {
+  const inboxItemIds = [...new Set(ids)];
+  if (inboxItemIds.length > 0) {
+    const { inbox } = await tx.doc(LedgerDoc, conversationId);
+    for (const id of inboxItemIds) {
+      if (!Object.hasOwn(inbox, id)) {
+        throw new TxtbxValidationError([`unknown inbox item: ${id}`]);
       }
     }
   }
-  return requestIds;
+  return inboxItemIds;
 }
 
 function normalizeTitle(title: string): string {

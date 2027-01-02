@@ -30,7 +30,7 @@ project_id='paste-the-id-from-the-project-list'
 vp run txtbx -- run --project "$project_id" "Inspect this workspace"
 vp run txtbx -- inspect --project "$project_id"
 vp run txtbx -- tasks --project "$project_id"
-vp run txtbx -- requests --project "$project_id"
+vp run txtbx -- inbox --project "$project_id"
 # watch the timeline and live text (Ctrl-C to disconnect)
 curl -N "$TXTBX_DAEMON_URL/projects/$project_id/events"
 unset TXTBX_DAEMON_URL
@@ -43,8 +43,9 @@ vp run txtbx -- inspect --cwd "$PWD"
 Vite starts and stops a daemon on port 7337 and proxies `/api` to it.
 Use **Main** for chat across projects, **Projects** to register or open a
 workspace, and **Settings** to manage provider credentials. In a workspace,
-submit an issue or feature for triage with **Add request**; the task list is
-read-only. Use **Refresh projects** to pick up registrations made elsewhere. CLI
+use **Send to inbox** to submit a proposal for triage, or use project chat to
+speak directly with the orchestrator. The task list is read-only. Use
+**Refresh projects** to pick up registrations made elsewhere. CLI
 `project add` sends absolute roots unchanged and prefixes relative roots
 with the client's current directory; the daemon resolves symlinks and `..`.
 
@@ -61,7 +62,7 @@ projects. Both model roles default to `openai/gpt-6.2-sol`. `--model` and
 `--read-only` restricts worker coding tools to `read` within the project root;
 it is not a sandbox.
 
-Without a daemon URL, `run`, `inspect`, `tasks`, `requests`, and `invoke` use
+Without a daemon URL, `run`, `inspect`, `tasks`, `inbox`, and `invoke` use
 an implicit local project. `--cwd` defaults to the current directory and `--db`
 to `<cwd>/.txtbx/state.sqlite`. With a daemon URL (`--daemon-url` or
 `TXTBX_DAEMON_URL`), those commands and `abort` require `--project <id>`.
@@ -101,16 +102,18 @@ See [Main chat](docs/architecture.md#main-chat) for the `/main` endpoints.
 Project runtime routes are relative to `/projects/<projectId>`. Unknown projects
 return `404`; there are no unprefixed runtime routes.
 
-| Method | Routes                                                                                                           |
-| ------ | ---------------------------------------------------------------------------------------------------------------- |
-| GET    | `/snapshot`, `/requests`, `/tasks`, `/events`, `/timeline`, `/works/<workId>/events`, `/works/<workId>/timeline` |
-| POST   | `/run`, `/abort`, `/requests`, `/invoke`, `/approvals/<approvalId>/approve`, `/approvals/<approvalId>/reject`    |
+| Method | Routes                                                                                                        |
+| ------ | ------------------------------------------------------------------------------------------------------------- |
+| GET    | `/snapshot`, `/inbox`, `/tasks`, `/events`, `/timeline`, `/works/<workId>/events`, `/works/<workId>/timeline` |
+| POST   | `/run`, `/abort`, `/inbox`, `/invoke`, `/approvals/<approvalId>/approve`, `/approvals/<approvalId>/reject`    |
 
-`POST /requests` accepts a nonblank `title` and optional `description` and
-`requestId` (an idempotency key). It returns the request record with `201`.
-Retrying the same key with the same trimmed title and optional description
-returns the current record without creating another. Reusing the key with
-different content returns `409`.
+`GET /inbox` lists the project's inbox items. `POST /inbox` accepts
+`{ "type": "proposal", "title": "…", "body": "…", "creationKey": "…" }`.
+The type and nonblank title are required; `body` and `creationKey` are optional.
+Creation returns the inbox item with `201`. Retrying the same key with the
+same type, trimmed title, and optional body returns the current item without
+creating another. Reusing the key with different content returns `409`.
+This endpoint does not accept `relatedId`.
 
 See [architecture](docs/architecture.md) for admission and streaming behavior.
 

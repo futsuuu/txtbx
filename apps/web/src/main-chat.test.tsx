@@ -86,7 +86,7 @@ test.each(["while away", "after returning"])(
     const prompt = () => container.querySelector<HTMLTextAreaElement>("#prompt")!;
 
     connectMain(Source.connections[0]);
-    enterValue(prompt(), "File a request in the first project");
+    enterValue(prompt(), "Send a proposal to the first project");
     button(container, "Send").click();
     expect(run).toHaveBeenCalledTimes(1);
     navigateTo("/projects");
@@ -99,7 +99,7 @@ test.each(["while away", "after returning"])(
     navigateTo("/");
     await vi.waitFor(() => expect(Source.connections).toHaveLength(2));
     connectMain(Source.connections[1]);
-    expect(prompt().value).toBe("File a request in the first project");
+    expect(prompt().value).toBe("Send a proposal to the first project");
     expect(prompt().readOnly).toBe(true);
     if (failure === "after returning") {
       expect(button(container, "Sending…").disabled).toBe(true);

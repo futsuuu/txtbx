@@ -9,6 +9,7 @@ import { DEFAULT_CAPABILITY_POLICY, isJsonValue } from "@txtbx/core";
 import type {
   CapabilityPolicy,
   CreateProjectRequest,
+  InboxItem,
   JsonObject,
   ModelRef,
   ThinkingLevel,
@@ -42,7 +43,7 @@ type Options = {
     | "inspect"
     | "invoke"
     | "tasks"
-    | "requests"
+    | "inbox"
     | "projects"
     | "project-add"
     | "daemon"
@@ -266,15 +267,22 @@ async function runClientCommand(
     return 0;
   }
 
-  if (options.command === "tasks" || options.command === "requests") {
-    const records =
-      options.command === "tasks" ? await client.listTasks() : await client.listRequests();
+  if (options.command === "tasks") {
+    const tasks = await client.listTasks();
     if (options.json) {
-      printJson(records);
+      printJson(tasks);
     } else {
-      process.stdout.write(
-        records.length === 0 ? `No ${options.command}.\n` : formatRecords(records),
-      );
+      process.stdout.write(tasks.length === 0 ? "No tasks.\n" : formatRecords(tasks));
+    }
+    return 0;
+  }
+
+  if (options.command === "inbox") {
+    const items = await client.listInbox();
+    if (options.json) {
+      printJson(items);
+    } else {
+      process.stdout.write(formatInbox(items));
     }
     return 0;
   }
@@ -290,7 +298,7 @@ async function runClientCommand(
           `cwd: ${inspection.cwd}`,
           `orchestrator: ${formatModel(inspection.orchestratorModel)}`,
           `worker (invocation default): ${formatModel(inspection.workerModel)}`,
-          `requests: ${Object.keys(inspection.ledger.requests).length}`,
+          `inbox: ${Object.keys(inspection.ledger.inbox).length}`,
           `tasks: ${Object.keys(inspection.ledger.tasks).length}`,
           `works: ${Object.keys(inspection.ledger.works).length}`,
           `surfaces: ${Object.keys(inspection.surfaces).length}`,
@@ -320,7 +328,7 @@ function localClient(runtime: TxtbxRuntime): TxtbxClient {
     abort: () => runtime.abort(),
     inspect: () => runtime.inspect(),
     listTasks: () => runtime.listTasks(),
-    listRequests: () => runtime.listRequests(),
+    listInbox: () => runtime.listInbox(),
     async invoke(surfaceId, toolName, args) {
       const inspection = await runtime.inspect();
       const artifact = Object.hasOwn(inspection.surfaces, surfaceId)
@@ -413,7 +421,7 @@ function parseOptions(argv: Array<string>): Options {
     first === "inspect" ||
     first === "invoke" ||
     first === "tasks" ||
-    first === "requests" ||
+    first === "inbox" ||
     first === "projects" ||
     first === "daemon"
   ) {
@@ -604,6 +612,24 @@ function formatRecords(
   return records.map(({ id, title, status }) => `- ${id}: ${title} (${status})\n`).join("");
 }
 
+function formatInbox(items: ReadonlyArray<InboxItem>): string {
+  if (items.length === 0) {
+    return "Inbox is empty.\n";
+  }
+  return items
+    .map(
+      ({ id, type, status, title, body, statusReason }) =>
+        `- ${id} [${type}/${status}] ${title}\n` +
+        (body === undefined ? "" : indent(body)) +
+        (statusReason === undefined ? "" : indent(`Reason: ${statusReason}`)),
+    )
+    .join("");
+}
+
+function indent(text: string): string {
+  return `  ${text.replaceAll("\n", "\n  ")}\n`;
+}
+
 function formatModel(model: ModelRef): string {
   return `${model.provider}/${model.modelId}`;
 }
@@ -631,7 +657,7 @@ Usage:
   txtbx abort --daemon-url <url> --project <id> [--json]
   txtbx inspect [options]
   txtbx tasks [options]
-  txtbx requests [options]
+  txtbx inbox [options]
   txtbx invoke --surface <id> --tool <name> [--args '<json>'] [options]
   txtbx projects --daemon-url <url> [--json]
   txtbx project add <name> <root> --daemon-url <url> [--json]
@@ -639,7 +665,7 @@ Usage:
 
 Options:
   --daemon-url <url>       Use a daemon (or TXTBX_DAEMON_URL)
-  --project <id>           Required for daemon run/abort/inspect/tasks/requests/invoke
+  --project <id>           Required for daemon run/abort/inspect/tasks/inbox/invoke
   --state-dir <dir>        Daemon state or local auth.json directory
                            (or TXTBX_STATE_DIR; default: $XDG_STATE_HOME/txtbx or ~/.local/state/txtbx)
   --host <addr>            Daemon bind address (default: ${DEFAULT_DAEMON_HOST})

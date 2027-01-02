@@ -15,11 +15,11 @@ import { createSurfaceArtifact, DEFAULT_CAPABILITY_POLICY } from "@txtbx/core";
 import {
   ApprovalRecordSchema,
   CapabilityResultSchema,
-  CreateRequestResponseSchema,
+  CreateInboxItemResponseSchema,
   EMPTY_LEDGER,
   ErrorResponseSchema,
   HealthResponseSchema,
-  ListRequestsResponseSchema,
+  ListInboxResponseSchema,
   parseWire,
   ProjectRecordSchema,
   RunStateSchema,
@@ -128,18 +128,48 @@ describe("txtbx daemon", () => {
     expect(await runtime.inspect()).toEqual(before);
   });
 
-  it("validates request creation and exposes no external task mutation or request update", async ({
+  it("validates inbox item creation and exposes no external task mutation or inbox item update", async ({
     onTestFinished,
   }) => {
     const { projectUrl, runtime } = await openDaemon(onTestFinished);
-    await expectHttpError(post(projectUrl, "/requests", { title: " " }), 400, /nonempty title/);
+    for (const input of [
+      { title: "Missing type" },
+      { type: "instruction", title: "Unsupported type" },
+      { type: "proposal", title: " " },
+    ]) {
+      await expectHttpError(
+        post(projectUrl, "/inbox", input),
+        400,
+        /type 'proposal'.*nonempty title/,
+      );
+    }
     await expectHttpError(
-      post(projectUrl, "/requests", { title: "Invalid ID", requestId: 42 }),
+      post(projectUrl, "/inbox", {
+        type: "proposal",
+        title: "External reply",
+        relatedId: "inbox-06ab83c8-f000-4646-855b-4cdf4189b903",
+      }),
       400,
-      /requestId/,
+      /relatedId is not allowed/,
+    );
+    await expectHttpError(fetch(`${projectUrl}/requests`), 404, /unknown endpoint/);
+    await expectHttpError(
+      post(projectUrl, "/requests", { type: "proposal", title: "Old route" }),
+      404,
+      /unknown endpoint/,
     );
     await expectHttpError(
-      post(projectUrl, "/requests", { title: "Not admitted" }, { Origin: "https://other.example" }),
+      post(projectUrl, "/inbox", { type: "proposal", title: "Invalid key", creationKey: 42 }),
+      400,
+      /creationKey/,
+    );
+    await expectHttpError(
+      post(
+        projectUrl,
+        "/inbox",
+        { type: "proposal", title: "Not admitted" },
+        { Origin: "https://other.example" },
+      ),
       403,
       /untrusted write origin/,
     );
@@ -148,7 +178,7 @@ describe("txtbx daemon", () => {
       404,
       /unknown endpoint/,
     );
-    for (const path of ["/tasks/task-1", "/requests/request-1"]) {
+    for (const path of ["/tasks/task-1", "/inbox/inbox-1"]) {
       await expectHttpError(
         fetch(`${projectUrl}${path}`, {
           method: "PATCH",
@@ -160,7 +190,7 @@ describe("txtbx daemon", () => {
       );
     }
     expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
-    expect(await runtime.listRequests()).toEqual([]);
+    expect(await runtime.listInbox()).toEqual([]);
   });
 
   it("lists tasks created by the orchestrator", async ({ onTestFinished }) => {
@@ -181,14 +211,14 @@ describe("txtbx daemon", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(Object.values(result.ledger.tasks));
     expect(Object.values(result.ledger.tasks)).toMatchObject([
-      { title: "Ship it", requestIds: [] },
+      { title: "Ship it", inboxItemIds: [] },
     ]);
   });
 
-  it("creates and lists durable requests, admitting each notice once without waiting for the model", async ({
+  it("creates and lists durable inbox items, admitting each notice once without waiting for the model", async ({
     onTestFinished,
   }) => {
-    const directory = await mkdtemp(join(tmpdir(), "txtbx-requests-api-"));
+    const directory = await mkdtemp(join(tmpdir(), "txtbx-inbox-api-"));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const database = join(directory, "state.sqlite");
     const noticeStarted = latch();
@@ -211,33 +241,35 @@ describe("txtbx daemon", () => {
       ]),
     );
     const events = await openEvents(projectUrl, onTestFinished);
-    expect(parseWire(TimelineSnapshotSchema, (await events()).data).ledger.requests).toEqual({});
+    expect(parseWire(TimelineSnapshotSchema, (await events()).data).ledger.inbox).toEqual({});
 
     try {
       const submission = {
+        type: "proposal",
         title: "  Deliver report  ",
-        description: "Initial outline",
-        requestId: "deliver-report",
+        body: "  Initial outline\n",
+        creationKey: "deliver-report",
         status: "accepted",
       };
-      const send = (body = submission) => post(projectUrl, "/requests", body);
+      const send = (body = submission) => post(projectUrl, "/inbox", body);
       const [creation, retry] = await Promise.all([send(), send()]);
       expect(creation.status).toBe(201);
       expect(retry.status).toBe(201);
-      const created = parseWire(CreateRequestResponseSchema, await creation.json());
-      expect(created.id).toMatch(/^request-[0-9a-f-]{36}$/);
+      const created = parseWire(CreateInboxItemResponseSchema, await creation.json());
+      expect(created.id).toMatch(/^inbox-[0-9a-f-]{36}$/);
       expect(await retry.json()).toEqual(created);
       expect(created).toMatchObject({
+        type: "proposal",
         title: "Deliver report",
-        description: "Initial outline",
+        body: "  Initial outline\n",
         status: "open",
         updatedAt: created.createdAt,
       });
       await noticeStarted.promise;
       expect(noticeText).toContain(created.id);
-      expect(noticeText).toContain("list_requests");
+      expect(noticeText).toContain("list_inbox");
       expect(noticeText).not.toMatch(/Deliver report|Initial outline/);
-      const added = { type: "request", itemId: created.id, record: created };
+      const added = { type: "inbox.item", itemId: created.id, record: created };
       expect(await nextDurableEvent(events)).toMatchObject({
         event: "timeline",
         data: eventWithItem(added),
@@ -245,25 +277,28 @@ describe("txtbx daemon", () => {
 
       for (const changed of [
         { ...submission, title: "Different report" },
-        { ...submission, description: "New outline" },
+        { ...submission, body: "New outline" },
       ]) {
-        await expectHttpError(send(changed), 409, /different title or description/);
+        await expectHttpError(send(changed), 409, /different type, title, or body/);
       }
       expect(await runtime.runState()).toEqual({ active: true, queued: 0 });
 
-      const secondResponse = await post(projectUrl, "/requests", { title: "Follow-up request" });
+      const secondResponse = await post(projectUrl, "/inbox", {
+        type: "proposal",
+        title: "Follow-up proposal",
+      });
       expect(secondResponse.status).toBe(201);
-      const second = parseWire(CreateRequestResponseSchema, await secondResponse.json());
+      const second = parseWire(CreateInboxItemResponseSchema, await secondResponse.json());
       expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
       expect(await nextDurableEvent(events)).toMatchObject({
-        data: eventWithItem({ type: "request", itemId: second.id }),
+        data: eventWithItem({ type: "inbox.item", itemId: second.id }),
       });
-      const list = await fetch(`${projectUrl}/requests`);
+      const list = await fetch(`${projectUrl}/inbox`);
       expect(list.status).toBe(200);
-      expect(parseWire(ListRequestsResponseSchema, await list.json())).toEqual([created, second]);
+      expect(parseWire(ListInboxResponseSchema, await list.json())).toEqual([created, second]);
       const remote = await runCli(process.execPath, [
         cliPath,
-        "requests",
+        "inbox",
         "--daemon-url",
         daemon.url,
         "--project",
@@ -271,60 +306,59 @@ describe("txtbx daemon", () => {
         "--json",
       ]);
       expect(JSON.parse(remote.stdout)).toEqual([created, second]);
-      const expectedRequests = { [created.id]: created, [second.id]: second };
+      const expectedInbox = { [created.id]: created, [second.id]: second };
       const snapshot = await fetch(`${projectUrl}/snapshot`);
-      expect(parseWire(TxtbxInspectionSchema, await snapshot.json()).ledger.requests).toEqual(
-        expectedRequests,
+      expect(parseWire(TxtbxInspectionSchema, await snapshot.json()).ledger.inbox).toEqual(
+        expectedInbox,
       );
 
       finishNotice.resolve();
       await expect.poll(() => runtime.runState()).toEqual({ active: false, queued: 0 });
       expect((await runtime.timeline.page())?.events.map(({ item }) => item.type)).toEqual([
-        "request",
-        "request",
+        "inbox.item",
+        "inbox.item",
         "orchestrator.message",
         "orchestrator.message",
       ]);
       await close();
-      const local = await runCli(
-        process.execPath,
-        [cliPath, "requests", "--fake", "--db", database],
-        {
-          env: { ...process.env, TXTBX_DAEMON_URL: undefined },
-        },
+      const local = await runCli(process.execPath, [cliPath, "inbox", "--fake", "--db", database], {
+        env: { ...process.env, TXTBX_DAEMON_URL: undefined },
+      });
+      expect(local.stdout).toContain(
+        `- ${created.id} [proposal/open] Deliver report\n    Initial outline`,
       );
-      expect(local.stdout).toContain(`${created.id}: Deliver report (open)`);
       const restarted = await openDaemon(
         onTestFinished,
         undefined,
         await openNodeSqliteStorage(database),
       );
-      const restartedRetry = await post(restarted.projectUrl, "/requests", submission);
+      const restartedRetry = await post(restarted.projectUrl, "/inbox", submission);
       expect(restartedRetry.status).toBe(201);
       expect(await restartedRetry.json()).toEqual(created);
       await expectHttpError(
-        post(restarted.projectUrl, "/requests", {
+        post(restarted.projectUrl, "/inbox", {
           title: created.title,
-          requestId: submission.requestId,
+          type: "proposal",
+          creationKey: submission.creationKey,
         }),
         409,
-        /different title or description/,
+        /different type, title, or body/,
       );
       expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 0 });
       const restartedEvents = await openEvents(restarted.projectUrl, onTestFinished);
       const restartedSnapshot = parseWire(TimelineSnapshotSchema, (await restartedEvents()).data);
-      expect(restartedSnapshot.ledger.requests).toEqual(expectedRequests);
+      expect(restartedSnapshot.ledger.inbox).toEqual(expectedInbox);
       expect(
         restartedSnapshot.timeline.events
           .map(({ item }) => item)
-          .filter((item) => item.type === "request" && item.itemId === created.id),
+          .filter((item) => item.type === "inbox.item" && item.itemId === created.id),
       ).toEqual([added]);
     } finally {
       finishNotice.resolve();
     }
   });
 
-  it("keeps a request notice queued across failure and restart until a new prompt arrives", async ({
+  it("keeps an inbox notice queued across failure and restart until a new prompt arrives", async ({
     onTestFinished,
   }) => {
     const directory = await mkdtemp(join(tmpdir(), "txtbx-pending-notice-"));
@@ -345,13 +379,17 @@ describe("txtbx daemon", () => {
       ]),
     );
     const firstRun = post(projectUrl, "/run", { prompt: "Run before the notice" });
-    const submission = { title: "Pending request", requestId: "pending-request" };
-    let requestId: string;
+    const submission = {
+      type: "proposal",
+      title: "Pending proposal",
+      creationKey: "pending-proposal",
+    };
+    let inboxItemId: string;
     try {
       await runStarted.promise;
-      const creation = await post(projectUrl, "/requests", submission);
+      const creation = await post(projectUrl, "/inbox", submission);
       expect(creation.status).toBe(201);
-      requestId = parseWire(CreateRequestResponseSchema, await creation.json()).id;
+      inboxItemId = parseWire(CreateInboxItemResponseSchema, await creation.json()).id;
       expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
     } finally {
       failRun.resolve();
@@ -373,7 +411,7 @@ describe("txtbx daemon", () => {
               (message) =>
                 message.role === "user" &&
                 typeof message.content === "string" &&
-                message.content.includes(requestId),
+                message.content.includes(inboxItemId),
             ),
           ).toHaveLength(1);
           return fauxAssistantMessage("Notice handled after restart");
@@ -381,11 +419,11 @@ describe("txtbx daemon", () => {
         fauxAssistantMessage("New prompt handled"),
       ]),
     );
-    const retry = await post(restarted.projectUrl, "/requests", submission);
-    expect(parseWire(CreateRequestResponseSchema, await retry.json()).id).toBe(requestId);
+    const retry = await post(restarted.projectUrl, "/inbox", submission);
+    expect(parseWire(CreateInboxItemResponseSchema, await retry.json()).id).toBe(inboxItemId);
     expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 1 });
     const nextRun = await post(restarted.projectUrl, "/run", {
-      prompt: "Check the pending request",
+      prompt: "Check the pending proposal",
     });
     expect(parseWire(TxtbxRunResultSchema, await nextRun.json())).toMatchObject({
       status: "done",
@@ -577,7 +615,7 @@ describe("txtbx daemon", () => {
     );
     const prompt = "Original legacy prompt";
     const requestId = "legacy-id";
-    // Old callers submitted directly to Pi, without a txtbx request record.
+    // Old callers submitted directly to Pi, without a txtbx run-request record.
     const submission = await original.runtime.root.submit(
       { type: "input", content: prompt, requestId },
       BACKGROUND_CONTEXT,
@@ -1096,7 +1134,7 @@ describe("txtbx daemon", () => {
 
     const ledger = await invoke("ledger");
     assert(ledger.status === "completed");
-    expect(ledger.value).toEqual({ version: 1, requests: {}, tasks: {}, works: {}, approvals: {} });
+    expect(ledger.value).toEqual({ version: 1, inbox: {}, tasks: {}, works: {}, approvals: {} });
     expect(await invoke("surfaces")).toMatchObject({ status: "completed", value: [surface] });
   });
 
@@ -1974,10 +2012,10 @@ describe("main chat API", () => {
       /application\/json/,
     );
     await expectHttpError(post(url, "/run", { prompt: " " }), 400, /nonempty prompt/);
-    for (const path of ["/invoke", "/approvals/id/approve", "/requests"]) {
+    for (const path of ["/invoke", "/approvals/id/approve", "/inbox"]) {
       await expectHttpError(post(url, path), 404, /unknown endpoint/);
     }
-    for (const path of ["/tasks", "/requests", "/timeline", "/works/id/events"]) {
+    for (const path of ["/tasks", "/inbox", "/timeline", "/works/id/events"]) {
       await expectHttpError(fetch(`${url}${path}`), 404, /unknown endpoint/);
     }
     const events = await openEvents(url, onTestFinished);

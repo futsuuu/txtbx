@@ -307,9 +307,9 @@ export function decideCapability(
     return [
       "txtbx.projects.list",
       "txtbx.project.create",
-      "txtbx.requests.list",
-      "txtbx.request.create",
-      "txtbx.request.update",
+      "txtbx.inbox.list",
+      "txtbx.inbox.send_to_project",
+      "txtbx.inbox.update",
       "txtbx.task.create",
       "txtbx.task.update",
       "txtbx.tasks.list",
@@ -321,8 +321,8 @@ export function decideCapability(
       : { kind: "deny", reason: "orchestrator capability is not allowlisted" };
   }
 
-  if (invocation.principal.kind === "worker" && capability === "txtbx.request.create") {
-    return { kind: "allow", reason: "workers may file requests" };
+  if (invocation.principal.kind === "worker" && capability === "txtbx.inbox.send_proposal") {
+    return { kind: "allow", reason: "workers may send proposals to the project inbox" };
   }
 
   return invocation.principal.kind === "system"
