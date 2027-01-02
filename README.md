@@ -109,7 +109,8 @@ return `404`; there are no unprefixed runtime routes.
 
 `GET /inbox` lists the project's inbox items. `POST /inbox` accepts
 `{ "type": "proposal", "title": "…", "body": "…", "creationKey": "…" }`.
-The type and nonblank title are required; `body` and `creationKey` are optional.
+The type (`proposal`, `instruction`, `question`, or `notice`) and a nonblank
+`title` are required; `body` and `creationKey` are optional.
 Creation returns the inbox item with `201`. Retrying the same key with the
 same type, trimmed title, and optional body returns the current item without
 creating another. Reusing the key with different content returns `409`.

@@ -134,8 +134,14 @@ async function validateInboxItemIds(tx: Tx, conversationId: ConversationId, ids:
   if (inboxItemIds.length > 0) {
     const { inbox } = await tx.doc(LedgerDoc, conversationId);
     for (const id of inboxItemIds) {
-      if (!Object.hasOwn(inbox, id)) {
+      const item = Object.hasOwn(inbox, id) ? inbox[id] : undefined;
+      if (item === undefined) {
         throw new TxtbxValidationError([`unknown inbox item: ${id}`]);
+      }
+      if (item.type !== "proposal" && item.type !== "instruction") {
+        throw new TxtbxValidationError([
+          `only proposals and instructions can be linked to tasks: ${id}`,
+        ]);
       }
     }
   }

@@ -55,7 +55,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const listInbox = defineTool({
     name: LIST_INBOX_TOOL,
     description:
-      "List all current items in the project inbox. Read the current record before acting on a delivery notice.",
+      "List all items delivered to this project, including their IDs, types, statuses, and related item IDs. Read the current record before acting on a delivery notice.",
     parameters: obj({}),
     structuredOutputSchema: unsafe<Array<InboxItem>>(),
     replay: "safe",
@@ -72,7 +72,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const updateInboxItemTool = defineTool({
     name: UPDATE_INBOX_ITEM_TOOL,
     description:
-      "Set an inbox proposal's triage status and optional reason. Omit the reason to clear it. Acceptance requires at least one linked task. Title and body cannot be changed.",
+      "Change an inbox item's status. Only proposals can be accepted or declined; acceptance requires a linked task. Omit statusReason to clear a proposal's reason. Mark instructions and questions done after fulfilling and reporting them in the project conversation, and notices done after reading. Done is terminal. Title and body cannot be changed.",
     parameters: obj({
       inboxItemId: str(),
       status: oneOf(INBOX_ITEM_STATUSES),
@@ -94,7 +94,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const createTask = defineTool({
     name: CREATE_TASK_TOOL,
     description:
-      "Record a result to achieve as a new open task. Optionally link proposals in this project's inbox using inboxItemIds.",
+      "Record a result to achieve as a new open task. Use inboxItemIds to optionally link proposals or instructions in this project's inbox. Omit it to create a task without links.",
     parameters: obj({ title: str(), description: opt(str()), inboxItemIds: opt(arr(str())) }),
     structuredOutputSchema: unsafe<TaskRecord>(),
     replay: "safe",
@@ -117,7 +117,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
   const updateTask = defineTool({
     name: UPDATE_TASK_TOOL,
     description:
-      "Update a task by ID. Omit fields to leave them unchanged. If supplied, inboxItemIds replaces all links, but an accepted proposal must keep at least one linked task. Only done tasks have a result. A done or cancelled task cannot change status.",
+      "Update a task by ID. Omit fields to leave them unchanged. If supplied, inboxItemIds replaces all links and can contain only proposals and instructions in this project. An accepted proposal must keep at least one linked task. Only done tasks have a result. A done or cancelled task cannot change status.",
     parameters: obj({
       taskId: str(),
       title: opt(str()),
@@ -323,7 +323,7 @@ export function createOrchestratorExtension(options: OrchestratorExtensionOption
       section(
         "txtbx-orchestrator",
         () =>
-          "The orchestrator triages inbox proposals, manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself.",
+          "The orchestrator handles project inbox obligations, manages tasks, delegates work, and publishes surface artifacts. It does not execute file or shell operations itself.",
       ),
     ],
   });
@@ -341,7 +341,7 @@ export function createWorkerExtension(options: {
     structuredOutputSchema: unsafe<InboxItem>(),
     replay: "safe",
     executionMode: "sequential",
-    execute: async (input, api, context) => {
+    execute: async ({ title, body }, api, context) => {
       // Commit from the child tool without joining the host admission queue: an
       // abort there may be waiting for the delegate and its children to exit.
       const record = await api.commit(
@@ -349,7 +349,7 @@ export function createWorkerExtension(options: {
           createInboxItem(
             tx,
             options.rootConversation(),
-            { ...input, type: "proposal" },
+            { type: "proposal", title, body },
             options.now(),
             `worker-tool:${api.taskId}`,
           ),

@@ -133,6 +133,7 @@ test("lists inbox items from the ledger, submits a proposal, and upserts live tr
     ...stored,
     id: "inbox-06ab83c8-f000-4646-855b-4cdf4189b904",
     title: "New proposal",
+    body: "Missing <button>\nPlease restore it.",
   };
   const fetch = vi
     .fn<typeof globalThis.fetch>()
@@ -153,10 +154,10 @@ test("lists inbox items from the ledger, submits a proposal, and upserts live tr
   const section = container.querySelector('[aria-labelledby="inbox-heading"]')!;
   const title = section.querySelector("input")!;
   const body = section.querySelector("textarea")!;
-  expect(section.querySelector("li")?.textContent).toBe("Stored proposal — open");
+  expect(section.querySelector("li")?.textContent).toBe("Stored proposal — proposal/open");
   expect(button(section, "Send to inbox").disabled).toBe(true);
   enterValue(title, "  New proposal  ");
-  enterValue(body, "Missing export button");
+  enterValue(body, `  ${created.body}  `);
   button(section, "Send to inbox").click();
   await vi.waitFor(() => expect(title.value).toBe(""));
   expect(body.value).toBe("");
@@ -168,7 +169,7 @@ test("lists inbox items from the ledger, submits a proposal, and upserts live tr
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
     title: "New proposal",
     type: "proposal",
-    body: "Missing export button",
+    body: created.body,
     creationKey: expect.any(String),
   });
   expect(section.querySelectorAll("li")).toHaveLength(1);
@@ -177,7 +178,10 @@ test("lists inbox items from the ledger, submits a proposal, and upserts live tr
     item: { type: "inbox.item", itemId: created.id, record: created },
   });
   flush();
-  expect(section.querySelector("li:last-child")?.textContent).toBe("New proposal — open");
+  const added = section.querySelector("li:last-child");
+  expect(added?.textContent).toContain("New proposal — proposal/open");
+  expect(added?.querySelector("div")?.textContent).toBe(created.body);
+  expect(added?.querySelector("button")).toBeNull();
   root.frame("timeline", "root:3", {
     cursor: cursor(3),
     item: {
@@ -187,7 +191,9 @@ test("lists inbox items from the ledger, submits a proposal, and upserts live tr
     },
   });
   flush();
-  expect(section.querySelector("li:last-child")?.textContent).toContain("New proposal — declined");
+  expect(section.querySelector("li:last-child")?.textContent).toContain(
+    "New proposal — proposal/declined",
+  );
   expect(section.querySelector("li:last-child")?.textContent).toContain("Already supported");
   const entries = container.querySelectorAll(".timeline li");
   expect(entries).toHaveLength(1);
@@ -243,7 +249,7 @@ test("lists read-only tasks and shows completion only after all linked tasks are
   });
   flush();
   expect(taskSection.querySelector("li")?.textContent).toBe("Write the export — done");
-  expect(inboxSection.querySelector("li")?.textContent).toBe("Export files — accepted");
+  expect(inboxSection.querySelector("li")?.textContent).toBe("Export files — proposal/accepted");
 
   root.frame("timeline", "root:3", {
     cursor: cursor(3),
@@ -254,7 +260,9 @@ test("lists read-only tasks and shows completion only after all linked tasks are
     },
   });
   flush();
-  expect(inboxSection.querySelector("li")?.textContent).toBe("Export files — accepted (complete)");
+  expect(inboxSection.querySelector("li")?.textContent).toBe(
+    "Export files — proposal/accepted (complete)",
+  );
   expect(container.querySelector(".timeline li:last-child")?.textContent).toContain("Delivered");
 });
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Conversation, ConversationId, Tx } from "@earendil-works/pi-durable";
 import { TxtbxValidationError } from "@txtbx/core";
-import { InboxItemTypeSchema } from "@txtbx/protocol";
+import { InboxItemSchema, InboxItemTypeSchema } from "@txtbx/protocol";
 import type { CreateInboxItemRequest, InboxItem, InboxItemStatus } from "@txtbx/protocol";
 import { InboxCreationKeysDoc, LedgerDoc } from "./documents.ts";
 import { appendTimeline } from "./timeline.ts";
@@ -90,25 +90,29 @@ export async function updateInboxItem(
   if (previous === undefined) {
     throw new TxtbxValidationError([`unknown inbox item: ${id}`]);
   }
+  const { statusReason: previousReason, ...item } = previous;
+  if (status === item.status && statusReason === previousReason) {
+    return { ...previous };
+  }
+  if (item.status === "done" && status !== "done") {
+    throw new TxtbxValidationError([`inbox item ${id} is done and cannot be reopened`]);
+  }
+  const parsed = InboxItemSchema.safeParse({
+    ...item,
+    status,
+    ...(statusReason === undefined ? {} : { statusReason }),
+    updatedAt: now.toISOString(),
+  });
+  if (!parsed.success) {
+    throw new TxtbxValidationError(parsed.error.issues.map(({ message }) => message));
+  }
   if (
     status === "accepted" &&
     !Object.values(tasks).some((task) => task.inboxItemIds.includes(id))
   ) {
     throw new TxtbxValidationError([`proposal ${id} must have a linked task before acceptance`]);
   }
-  if (status === previous.status && statusReason === previous.statusReason) {
-    return { ...previous };
-  }
-  const record: InboxItem = {
-    id,
-    type: previous.type,
-    title: previous.title,
-    ...(previous.body === undefined ? {} : { body: previous.body }),
-    status,
-    ...(statusReason === undefined ? {} : { statusReason }),
-    createdAt: previous.createdAt,
-    updatedAt: now.toISOString(),
-  };
+  const record = parsed.data;
   inbox[id] = record;
   await appendTimeline(tx, conversationId, { type: "inbox.item", itemId: id, record });
   return record;

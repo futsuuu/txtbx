@@ -5,7 +5,10 @@ import {
   CreateInboxItemRequestSchema,
   CreateInboxItemResponseSchema,
   EMPTY_LEDGER,
+  INBOX_ITEM_STATUSES,
+  INBOX_ITEM_TYPES,
   InvokeRequestSchema,
+  isProposalComplete,
   JsonObjectSchema,
   JsonValueSchema,
   ListInboxResponseSchema,
@@ -188,9 +191,31 @@ describe("inbox wire schemas", () => {
     expect(safeParseWire(CreateInboxItemRequestSchema, { ...input, type: undefined }).success).toBe(
       false,
     );
-    expect(safeParseWire(CreateInboxItemRequestSchema, { ...input, type: "notice" }).success).toBe(
-      false,
-    );
+    expect(
+      safeParseWire(CreateInboxItemRequestSchema, { ...input, type: "reminder" }).success,
+    ).toBe(false);
+    for (const type of INBOX_ITEM_TYPES) {
+      expect(parseWire(CreateInboxItemRequestSchema, { ...input, type })).toEqual({
+        ...input,
+        type,
+      });
+    }
+  });
+
+  it.each([
+    ["proposal", ["open", "accepted", "declined"]],
+    ["instruction", ["open", "done"]],
+    ["question", ["open", "done"]],
+    ["notice", ["open", "done"]],
+  ] as const)("allows only the expected statuses and reasons for %s", (type, allowed) => {
+    for (const status of INBOX_ITEM_STATUSES) {
+      const record = { ...proposal, type, status };
+      const valid = allowed.some((value) => value === status);
+      expect(safeParseWire(CreateInboxItemResponseSchema, record).success).toBe(valid);
+      expect(
+        safeParseWire(CreateInboxItemResponseSchema, { ...record, statusReason: "Reason" }).success,
+      ).toBe(valid && type === "proposal");
+    }
   });
 
   it("parses mutation and list responses without treating completion as a status", () => {
@@ -200,6 +225,33 @@ describe("inbox wire schemas", () => {
       expect(safeParseWire(CreateInboxItemResponseSchema, { ...proposal, id }).success).toBe(false);
     }
     expect(safeParseWire(ListInboxResponseSchema, [{ ...proposal, status: "done" }]).success).toBe(
+      false,
+    );
+    const reply = {
+      ...proposal,
+      type: "instruction",
+      status: "open",
+      relatedId: "inbox-06ab83c8-f000-4646-855b-4cdf4189b904",
+    };
+    expect(parseWire(CreateInboxItemResponseSchema, reply)).toEqual(reply);
+    expect(
+      safeParseWire(CreateInboxItemResponseSchema, { ...reply, relatedId: "inbox-invalid" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("derives proposal completion from the current statuses of all linked tasks", () => {
+    const accepted = parseWire(CreateInboxItemResponseSchema, proposal);
+    const done = parseWire(TaskRecordSchema, task);
+    const unrelated = { ...done, id: "unrelated", inboxItemIds: [], status: "open" as const };
+    expect(isProposalComplete(accepted, [done, unrelated])).toBe(true);
+    expect(isProposalComplete(accepted, [unrelated])).toBe(false);
+    for (const status of ["open", "in_progress", "blocked", "cancelled"] as const) {
+      const unfinished = { ...done, id: "added", status, result: undefined };
+      expect(isProposalComplete(accepted, [done, unfinished])).toBe(false);
+    }
+    expect(isProposalComplete({ ...accepted, status: "declined" }, [done])).toBe(false);
+    expect(isProposalComplete({ ...accepted, type: "instruction", status: "done" }, [done])).toBe(
       false,
     );
   });

@@ -1,5 +1,10 @@
-import { CreateInboxItemResponseSchema } from "@txtbx/protocol";
-import type { CreateInboxItemRequest, InboxItem, TaskRecord } from "@txtbx/protocol";
+import {
+  CreateInboxItemResponseSchema,
+  INBOX_ITEM_TYPES,
+  InboxItemTypeSchema,
+  isProposalComplete,
+} from "@txtbx/protocol";
+import type { CreateInboxItemRequest, InboxItem, InboxItemType, TaskRecord } from "@txtbx/protocol";
 import { createSignal, For, Show } from "solid-js";
 import { errorMessage, post } from "./api.ts";
 
@@ -10,6 +15,7 @@ export function InboxPanel(props: {
   connected: boolean;
   hidden: boolean;
 }) {
+  const [type, setType] = createSignal<InboxItemType>("proposal");
   const [title, setTitle] = createSignal("");
   const [body, setBody] = createSignal("");
   const [sending, setSending] = createSignal(false);
@@ -21,13 +27,16 @@ export function InboxPanel(props: {
     if (!canSend()) {
       return;
     }
+    const submittedType = type();
     const submittedTitle = title().trim();
     const submittedBody = body().trim() || undefined;
     const submission: CreateInboxItemRequest =
-      retry?.title === submittedTitle && retry.body === submittedBody
+      retry?.type === submittedType &&
+      retry.title === submittedTitle &&
+      retry.body === submittedBody
         ? retry
         : {
-            type: "proposal",
+            type: submittedType,
             title: submittedTitle,
             ...(submittedBody === undefined ? {} : { body: submittedBody }),
             creationKey: crypto.randomUUID(),
@@ -37,6 +46,7 @@ export function InboxPanel(props: {
     try {
       await post(`${props.projectPath}/inbox`, CreateInboxItemResponseSchema, submission);
       retry = undefined;
+      setType("proposal");
       setTitle("");
       setBody("");
     } catch (error_) {
@@ -55,9 +65,11 @@ export function InboxPanel(props: {
           <For each={[...props.inbox.values()]} keyed>
             {(item) => (
               <li class="plain">
-                {item.title} — {item.status}
-                <Show when={isComplete(item, props.tasks)}> (complete)</Show>
+                {item.title} — {item.type}/{item.status}
+                <Show when={isProposalComplete(item, props.tasks.values())}> (complete)</Show>
+                <Show when={item.body}>{(text) => <div>{text()}</div>}</Show>
                 <Show when={item.statusReason}>{(reason) => <div>{reason()}</div>}</Show>
+                <Show when={item.relatedId}>{(id) => <div>Related item: {id()}</div>}</Show>
               </li>
             )}
           </For>
@@ -69,6 +81,26 @@ export function InboxPanel(props: {
           void sendToInbox();
         }}
       >
+        <div>
+          <label for="inbox-type">Type</label>{" "}
+          <select
+            id="inbox-type"
+            disabled={sending()}
+            value={type()}
+            onChange={(event) => {
+              const selected = InboxItemTypeSchema.safeParse(event.currentTarget.value);
+              if (selected.success) {
+                setType(selected.data);
+              }
+            }}
+          >
+            <For each={INBOX_ITEM_TYPES} keyed>
+              {(option) => (
+                <option value={option}>{option[0].toUpperCase() + option.slice(1)}</option>
+              )}
+            </For>
+          </select>
+        </div>
         <label for="inbox-title">Title</label>{" "}
         <input
           id="inbox-title"
@@ -95,12 +127,4 @@ export function InboxPanel(props: {
       </form>
     </section>
   );
-}
-
-function isComplete(item: InboxItem, tasks: ReadonlyMap<string, TaskRecord>): boolean {
-  if (item.type !== "proposal" || item.status !== "accepted") {
-    return false;
-  }
-  const linked = [...tasks.values()].filter((task) => task.inboxItemIds.includes(item.id));
-  return linked.length > 0 && linked.every((task) => task.status === "done");
 }

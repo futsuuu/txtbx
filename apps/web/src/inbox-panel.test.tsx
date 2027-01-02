@@ -5,7 +5,7 @@ import { button, enterValue, mount } from "../tests/dom.ts";
 import { projectPath } from "../tests/projects.ts";
 import { InboxPanel } from "./inbox-panel.tsx";
 
-test("reuses the creation key only when retrying unchanged proposal content", async ({
+test("reuses the creation key only when retrying the same type, title, and body", async ({
   onTestFinished,
 }) => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error("Connection lost"));
@@ -22,6 +22,14 @@ test("reuses the creation key only when retrying unchanged proposal content", as
       hidden={false}
     />
   ));
+  const type = container.querySelector("select")!;
+  expect([...type.options].map((option) => option.text)).toEqual([
+    "Proposal",
+    "Instruction",
+    "Question",
+    "Notice",
+  ]);
+  expect(type.value).toBe("proposal");
   const title = container.querySelector("input")!;
   const body = container.querySelector("textarea")!;
   expect(container.textContent).toContain("Inbox is empty.");
@@ -69,4 +77,41 @@ test("reuses the creation key only when retrying unchanged proposal content", as
   expect(renamed).toEqual({ ...withBody, title: "Changed title", creationKey: expect.any(String) });
   expect(renamed.creationKey).not.toBe(withBody.creationKey);
   await waitForFailure();
+
+  type.value = "question";
+  type.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+  submit();
+  const retyped = submission(4);
+  expect(retyped).toEqual({ ...renamed, type: "question", creationKey: expect.any(String) });
+  expect(retyped.creationKey).not.toBe(renamed.creationKey);
+  await waitForFailure();
+
+  enterValue(title, "  Changed title  ");
+  enterValue(body, "  New context  ");
+  fetch.mockResolvedValueOnce(
+    Response.json(
+      {
+        id: "inbox-06ab83c8-f000-4646-855b-4cdf4189b903",
+        type: "question",
+        title: "Changed title",
+        body: "New context",
+        status: "open",
+        createdAt: "2027-01-01T00:00:00.000Z",
+        updatedAt: "2027-01-01T00:00:00.000Z",
+      },
+      { status: 201 },
+    ),
+  );
+  submit();
+  expect(submission(5)).toEqual(retyped);
+  expect(type.disabled).toBe(true);
+  expect(title.readOnly).toBe(true);
+  expect(body.readOnly).toBe(true);
+  await vi.waitFor(() => expect(type.value).toBe("proposal"));
+  expect(type.disabled).toBe(false);
+  expect(title.value).toBe("");
+  expect(body.value).toBe("");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).toContain("Inbox is empty.");
 });

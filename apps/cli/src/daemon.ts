@@ -699,7 +699,7 @@ async function handleMutation(runtime: TxtbxRuntime, request: IncomingMessage, m
       if (!parsed.success) {
         throw new HttpError(
           400,
-          "inbox item creation requires type 'proposal', a nonempty title, and optional string body and creationKey",
+          "inbox item creation requires a type (proposal, instruction, question, or notice), a nonempty title, and optional string body and creationKey",
         );
       }
       return runtime.createInboxItem(parsed.data);

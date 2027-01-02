@@ -69,7 +69,7 @@ Runtime paths below are relative to `/projects/<projectId>`.
 
 The main chat is the cross-project entry point. It can list and register
 projects, read a project's inbox with `list_project_inbox`, and deliver
-proposals to it with `send_to_project`. It has no tools for task management,
+inbox items to it with `send_to_project`. It has no tools for task management,
 delegation, file or shell operations, or publishing surfaces. The target
 project's orchestrator receives the normal ID-only notice and owns any
 execution. Project notices are not forwarded to main chat.
@@ -84,7 +84,7 @@ Main-chat tools use the same registry as `GET /projects` and `POST /projects`.
 Registration checks the canonical root for duplicates and is not replayed
 automatically if interrupted: the model can check the registry before
 retrying. Project inbox tools open the target runtime just as the project API
-does, which can resume that project's background activity. A proposal from
+does, which can resume that project's background activity. An inbox item from
 main chat uses its durable tool task ID in a separate creation-key namespace
 in the target database. Replay returns the current item without admitting
 another notice.
@@ -106,13 +106,19 @@ There is no local main-chat mode.
 ## Timeline delivery
 
 The ledger holds inbox items, tasks, works, and approvals. An inbox item
-carries an obligation; currently the only type is `proposal`. An item's type,
-title, and body are immutable. Tasks are non-nested implementation units and
-store the links (`inboxItemIds`); inbox items do not store reverse links. An
+starts `open`, and its type, title, and body are immutable. Only proposals can
+be accepted or declined, and only proposals can carry a status reason.
+Instructions and questions can be marked `done` after the orchestrator reports
+the result or answer in the project conversation. Notices can be marked `done`
+after processing. `done` inbox items cannot be reopened.
+
+Tasks are non-nested implementation units and store the links (`inboxItemIds`)
+to proposals and instructions; inbox items do not store reverse links. An
 accepted proposal must always have at least one linked task. Declining or
 reopening an accepted proposal leaves its task links intact. An accepted
 proposal is complete when all its linked tasks are `done`; completion is not
-stored as an inbox status. Work is one delegation, optionally linked to a task
+stored as an inbox status. Completing linked tasks does not close an
+instruction. Work is one delegation, optionally linked to a task
 via `work.taskId`. Surfaces can bind the read-only `txtbx.tasks.list` and
 `txtbx.works.list` capabilities. Immutable surfaces are
 stored by ID in a separate Pi Durable document, which `POST /invoke` uses to
@@ -173,8 +179,8 @@ query bindings. An explicit query is logged even with `effect: "query"`.
 
 ## Roles
 
-Only the project orchestrator triages inbox proposals (`list_inbox` and
-`update_inbox_item`) and manages tasks (`create_task`, `update_task`, and
+Only the project orchestrator manages project inbox obligations (`list_inbox`
+and `update_inbox_item`) and manages tasks (`create_task`, `update_task`, and
 `list_tasks`). It assigns work with `delegate_worker` and publishes artifacts
 with `publish_surface`. Delegation returns `{workId, status: "started"}` and
 records the work as `running`. Workers run independently and may run in

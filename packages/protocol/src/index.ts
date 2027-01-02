@@ -97,32 +97,48 @@ export const PrincipalSchema = readonlyOutput(
 );
 export type Principal = z.infer<typeof PrincipalSchema>;
 
-export const INBOX_ITEM_TYPES = ["proposal"] as const;
+export const INBOX_ITEM_TYPES = ["proposal", "instruction", "question", "notice"] as const;
 export const InboxItemTypeSchema = z.enum(INBOX_ITEM_TYPES);
 export type InboxItemType = z.infer<typeof InboxItemTypeSchema>;
 
-export const INBOX_ITEM_STATUSES = ["open", "accepted", "declined"] as const;
+export const INBOX_ITEM_STATUSES = ["open", "accepted", "declined", "done"] as const;
 export const InboxItemStatusSchema = z.enum(INBOX_ITEM_STATUSES);
 export type InboxItemStatus = z.infer<typeof InboxItemStatusSchema>;
 
 const inboxIdPrefix = "inbox-";
 const uuid = z.uuid();
+const inboxId = z
+  .string()
+  .refine(
+    (id) => id.startsWith(inboxIdPrefix) && uuid.safeParse(id.slice(inboxIdPrefix.length)).success,
+    "Expected an inbox ID (inbox-<uuid>)",
+  );
 export const InboxItemSchema = readonlyObject({
-  id: z
-    .string()
-    .refine(
-      (id) =>
-        id.startsWith(inboxIdPrefix) && uuid.safeParse(id.slice(inboxIdPrefix.length)).success,
-      "Expected an inbox ID (inbox-<uuid>)",
-    ),
+  id: inboxId,
   type: InboxItemTypeSchema,
   title: nonblank,
   body: z.string().optional(),
+  relatedId: inboxId.optional(),
   status: InboxItemStatusSchema,
   statusReason: z.string().optional(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
-});
+})
+  .refine(
+    ({ type, status }) =>
+      type === "proposal"
+        ? status === "open" || status === "accepted" || status === "declined"
+        : status === "open" || status === "done",
+    {
+      path: ["status"],
+      message:
+        "Proposals support open, accepted, or declined; other inbox items support open or done",
+    },
+  )
+  .refine(({ type, statusReason }) => type === "proposal" || statusReason === undefined, {
+    path: ["statusReason"],
+    message: "Only proposals may have a status reason",
+  });
 export type InboxItem = z.infer<typeof InboxItemSchema>;
 
 export const TASK_STATUSES = ["open", "in_progress", "done", "blocked", "cancelled"] as const;
@@ -143,6 +159,23 @@ export const TaskRecordSchema = readonlyObject({
   message: "Only done tasks may have a result",
 });
 export type TaskRecord = z.infer<typeof TaskRecordSchema>;
+
+/** Completion is derived from current Task links, never stored on a proposal. */
+export function isProposalComplete(item: InboxItem, tasks: Iterable<TaskRecord>): boolean {
+  if (item.type !== "proposal" || item.status !== "accepted") {
+    return false;
+  }
+  let hasLink = false;
+  for (const task of tasks) {
+    if (task.inboxItemIds.includes(item.id)) {
+      if (task.status !== "done") {
+        return false;
+      }
+      hasLink = true;
+    }
+  }
+  return hasLink;
+}
 
 // WorkerWork specifies one delegation's execution; WorkRecord adds lifecycle state and a report.
 export const WorkerWorkSchema = readonlyObject({

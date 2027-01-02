@@ -67,7 +67,7 @@ export function createMainChatExtension(projects: MainChatProjects) {
   const sendToProject = defineTool({
     name: SEND_TO_PROJECT_TOOL,
     description:
-      "Send a proposal to the inbox of the registered project identified by projectId. Delivery is not proof of execution.",
+      "Deliver an item to the project identified by projectId. Use proposal for declinable work, instruction for required action, question for an answer, and notice for information only. Delivery is not proof of execution.",
     parameters: obj({
       projectId: str(),
       type: oneOf(INBOX_ITEM_TYPES),

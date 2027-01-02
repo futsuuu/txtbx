@@ -134,13 +134,14 @@ describe("txtbx daemon", () => {
     const { projectUrl, runtime } = await openDaemon(onTestFinished);
     for (const input of [
       { title: "Missing type" },
-      { type: "instruction", title: "Unsupported type" },
+      { type: "reminder", title: "Unsupported type" },
       { type: "proposal", title: " " },
+      { type: "question", title: "Invalid body", body: 42 },
     ]) {
       await expectHttpError(
         post(projectUrl, "/inbox", input),
         400,
-        /type 'proposal'.*nonempty title/,
+        /requires a type.*nonempty title/,
       );
     }
     await expectHttpError(
@@ -250,12 +251,15 @@ describe("txtbx daemon", () => {
         body: "  Initial outline\n",
         creationKey: "deliver-report",
         status: "accepted",
+        statusReason: "Not supplied by the project",
+        projectId: "external",
       };
       const send = (body = submission) => post(projectUrl, "/inbox", body);
       const [creation, retry] = await Promise.all([send(), send()]);
       expect(creation.status).toBe(201);
       expect(retry.status).toBe(201);
-      const created = parseWire(CreateInboxItemResponseSchema, await creation.json());
+      const wireItem: unknown = await creation.json();
+      const created = parseWire(CreateInboxItemResponseSchema, wireItem);
       expect(created.id).toMatch(/^inbox-[0-9a-f-]{36}$/);
       expect(await retry.json()).toEqual(created);
       expect(created).toMatchObject({
@@ -265,6 +269,8 @@ describe("txtbx daemon", () => {
         status: "open",
         updatedAt: created.createdAt,
       });
+      expect(wireItem).not.toHaveProperty("statusReason");
+      expect(wireItem).not.toHaveProperty("projectId");
       await noticeStarted.promise;
       expect(noticeText).toContain(created.id);
       expect(noticeText).toContain("list_inbox");
@@ -278,17 +284,19 @@ describe("txtbx daemon", () => {
       for (const changed of [
         { ...submission, title: "Different report" },
         { ...submission, body: "New outline" },
+        { ...submission, type: "notice" },
       ]) {
         await expectHttpError(send(changed), 409, /different type, title, or body/);
       }
       expect(await runtime.runState()).toEqual({ active: true, queued: 0 });
 
       const secondResponse = await post(projectUrl, "/inbox", {
-        type: "proposal",
-        title: "Follow-up proposal",
+        type: "instruction",
+        title: "Follow-up instruction",
       });
       expect(secondResponse.status).toBe(201);
       const second = parseWire(CreateInboxItemResponseSchema, await secondResponse.json());
+      expect(second).toMatchObject({ type: "instruction", status: "open" });
       expect(await runtime.runState()).toEqual({ active: true, queued: 1 });
       expect(await nextDurableEvent(events)).toMatchObject({
         data: eventWithItem({ type: "inbox.item", itemId: second.id }),

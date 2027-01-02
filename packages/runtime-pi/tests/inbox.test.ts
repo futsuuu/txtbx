@@ -156,7 +156,7 @@ it.for(["declined", "open"] as const)(
   },
 );
 
-it("rejects unknown proposal IDs when creating or updating a task", async ({ onTestFinished }) => {
+it("rejects unknown inbox IDs when creating or updating a task", async ({ onTestFinished }) => {
   const { faux, runtime } = await openRuntime();
   onTestFinished(() => runtime.close());
   faux.setResponses([
@@ -188,7 +188,141 @@ it("rejects unknown proposal IDs when creating or updating a task", async ({ onT
   ]);
 });
 
-it("returns the current proposal on replay, including its decline reason", async ({
+it("only links proposals and instructions, and completing a task does not close its instruction", async ({
+  onTestFinished,
+}) => {
+  const { faux, runtime } = await openRuntime();
+  onTestFinished(() => runtime.close());
+  faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("Read later")));
+  const proposal = await runtime.createInboxItem({ type: "proposal", title: "Consider exporting" });
+  const instruction = await runtime.createInboxItem({
+    type: "instruction",
+    title: "Keep old exports working",
+  });
+  const question = await runtime.createInboxItem({ type: "question", title: "What changed?" });
+  const notice = await runtime.createInboxItem({ type: "notice", title: "Old files are archived" });
+  await runtime.waitForIdle();
+
+  let taskId = "";
+  faux.setResponses([
+    call(CREATE_TASK_TOOL, { title: "Invalid", inboxItemIds: [question.id] }),
+    (transcript) => {
+      expect(resultText(transcript, CREATE_TASK_TOOL, true)).toContain(question.id);
+      return call(CREATE_TASK_TOOL, { title: "Invalid", inboxItemIds: [notice.id] });
+    },
+    (transcript) => {
+      expect(resultText(transcript, CREATE_TASK_TOOL, true)).toContain(notice.id);
+      return call(CREATE_TASK_TOOL, {
+        title: "Preserve export compatibility",
+        inboxItemIds: [instruction.id, proposal.id, instruction.id],
+      });
+    },
+    (transcript) => {
+      const task = parseWire(
+        TaskRecordSchema,
+        JSON.parse(resultText(transcript, CREATE_TASK_TOOL)),
+      );
+      expect(task.inboxItemIds).toEqual([instruction.id, proposal.id]);
+      taskId = task.id;
+      return call(UPDATE_TASK_TOOL, { taskId, inboxItemIds: [question.id] });
+    },
+    (transcript) => {
+      expect(resultText(transcript, UPDATE_TASK_TOOL, true)).toContain(question.id);
+      return call(UPDATE_TASK_TOOL, { taskId, inboxItemIds: [notice.id] });
+    },
+    (transcript) => {
+      expect(resultText(transcript, UPDATE_TASK_TOOL, true)).toContain(notice.id);
+      return call(UPDATE_TASK_TOOL, { taskId, status: "done", result: "Compatibility verified" });
+    },
+    fauxAssistantMessage("Compatibility verified"),
+  ]);
+  const result = await runtime.run("Work on export compatibility");
+  expect(Object.values(result.ledger.tasks)).toMatchObject([
+    { id: taskId, status: "done", inboxItemIds: [instruction.id, proposal.id] },
+  ]);
+  expect(result.ledger.inbox[instruction.id]).toEqual(instruction);
+});
+
+it.for(["instruction", "question", "notice"] as const)(
+  "enforces the open-to-done lifecycle for a project %s without a main delivery port",
+  async (type, { onTestFinished }) => {
+    let currentTime = new Date("2027-01-01T00:00:00Z");
+    const { faux, runtime } = await openRuntime(() => currentTime);
+    onTestFinished(() => runtime.close());
+    faux.setResponses([fauxAssistantMessage("Read later")]);
+    const item = await runtime.createInboxItem({
+      type,
+      title: "Export compatibility",
+      body: "Context",
+    });
+    await runtime.waitForIdle();
+    expect(item.status).toBe("open");
+    const update = (status: string, statusReason?: string) =>
+      call(UPDATE_INBOX_ITEM_TOOL, {
+        inboxItemId: item.id,
+        status,
+        ...(statusReason === undefined ? {} : { statusReason }),
+      });
+    const report =
+      type === "question"
+        ? "Old exports can still be imported."
+        : "Verified old exports still work.";
+    if (type !== "notice") {
+      faux.setResponses([fauxAssistantMessage(report)]);
+      expect((await runtime.run("Tell me about export compatibility")).answer).toBe(report);
+    }
+    currentTime = new Date("2027-01-02T00:00:00Z");
+    faux.setResponses([
+      update("accepted"),
+      (transcript) => {
+        expect(resultText(transcript, UPDATE_INBOX_ITEM_TOOL, true)).toContain(
+          "support open or done",
+        );
+        return update("declined");
+      },
+      (transcript) => {
+        expect(resultText(transcript, UPDATE_INBOX_ITEM_TOOL, true)).toContain(
+          "support open or done",
+        );
+        return update("done", "Not an answer or result field");
+      },
+      (transcript) => {
+        expect(resultText(transcript, UPDATE_INBOX_ITEM_TOOL, true)).toContain(
+          "Only proposals may have a status reason",
+        );
+        return update("done");
+      },
+      fauxAssistantMessage("Closed"),
+    ]);
+    const done = { ...item, status: "done", updatedAt: currentTime.toISOString() };
+    expect((await runtime.run("Process the item")).ledger.inbox[item.id]).toEqual(done);
+
+    currentTime = new Date("2027-01-03T00:00:00Z");
+    faux.setResponses([
+      update("done"),
+      (transcript) => {
+        expect(JSON.parse(resultText(transcript, UPDATE_INBOX_ITEM_TOOL))).toEqual(done);
+        return update("open");
+      },
+      (transcript) => {
+        expect(resultText(transcript, UPDATE_INBOX_ITEM_TOOL, true)).toContain(
+          "cannot be reopened",
+        );
+        return fauxAssistantMessage("Still closed");
+      },
+    ]);
+    expect(
+      (await runtime.run("Try to close the item again and then reopen it")).ledger.inbox[item.id],
+    ).toEqual(done);
+    expect(
+      (await runtime.timeline.page())?.events.flatMap(({ item }) =>
+        item.type === "inbox.item" ? [item.record] : [],
+      ),
+    ).toEqual([item, done]);
+  },
+);
+
+it("returns the current proposal on replay and appends only actual status or reason changes", async ({
   onTestFinished,
 }) => {
   let currentTime = new Date("2027-01-01T00:00:00Z");
@@ -225,11 +359,33 @@ it("returns the current proposal on replay, including its decline reason", async
     declined,
   );
   expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
+
+  currentTime = new Date("2027-01-03T00:00:00Z");
+  faux.setResponses([
+    call(UPDATE_INBOX_ITEM_TOOL, {
+      inboxItemId: proposal.id,
+      status: "declined",
+      statusReason: declined.statusReason,
+    }),
+    (transcript) => {
+      expect(JSON.parse(resultText(transcript, UPDATE_INBOX_ITEM_TOOL))).toEqual(declined);
+      return call(UPDATE_INBOX_ITEM_TOOL, { inboxItemId: proposal.id, status: "done" });
+    },
+    (transcript) => {
+      expect(resultText(transcript, UPDATE_INBOX_ITEM_TOOL, true)).toContain(
+        "Proposals support open, accepted, or declined",
+      );
+      return call(UPDATE_INBOX_ITEM_TOOL, { inboxItemId: proposal.id, status: "declined" });
+    },
+    fauxAssistantMessage("Cleared the reason"),
+  ]);
+  const cleared = { ...proposal, status: "declined", updatedAt: currentTime.toISOString() };
+  expect((await runtime.run("Clear the reason")).ledger.inbox[proposal.id]).toEqual(cleared);
   expect(
     (await runtime.timeline.page())?.events.flatMap(({ item }) =>
       item.type === "inbox.item" ? [item.record] : [],
     ),
-  ).toEqual([proposal, declined]);
+  ).toEqual([proposal, declined, cleared]);
 });
 
 it("lets a worker with no coding grants send a proposal, then triages it in a follow-up turn", async ({
@@ -248,7 +404,17 @@ it("lets a worker with no coding grants send a proposal, then triages it in a fo
   const body = "Reproduced with an empty folder";
   let inboxItemId = "";
   worker.setResponses([
-    call(SEND_PROPOSAL_TOOL, { title, body }),
+    call(SEND_PROPOSAL_TOOL, {
+      title,
+      body,
+      type: "instruction",
+      relatedId: "inbox-06ab83c8-f000-4646-855b-4cdf4189b903",
+    }),
+    async (transcript) => {
+      resultText(transcript, SEND_PROPOSAL_TOOL, true);
+      expect(await runtime.listInbox()).toEqual([]);
+      return call(SEND_PROPOSAL_TOOL, { title, body });
+    },
     async (transcript) => {
       const proposal = parseWire(
         InboxItemSchema,
