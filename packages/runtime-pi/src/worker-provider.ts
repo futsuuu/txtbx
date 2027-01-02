@@ -156,9 +156,12 @@ export class PiDurableWorkerProvider implements WorkerPort<PiWorkerHost> {
     const workId = previous.work.id;
     const { works } = await tx.doc(LedgerDoc, root.id);
     const notice = { workId, status: report.status };
+    // Blockers and failures can change the current work. Keep queued notices
+    // for committed reports even if the orchestrator aborts its run.
     await root.admit(tx, {
       type: "input",
-      whenBusy: "followUp",
+      whenBusy: report.status === "completed" ? "followUp" : "steer",
+      onAbort: "keep",
       content: `${WORK_FINISHED_NOTICE}${JSON.stringify(notice)}`,
       entry: { kind: WORK_FINISHED_ENTRY, data: notice },
     });

@@ -1,5 +1,7 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { InboxDoc } from "@earendil-works/pi-durable";
 import { EMPTY_LEDGER } from "@txtbx/protocol";
 import type { InboxItem } from "@txtbx/protocol";
 import { expect, it, vi } from "vite-plus/test";
@@ -70,6 +72,47 @@ it("exposes only routing, read, and main inbox tools and cannot dispatch project
   });
 });
 
+it("steers a busy main chat when the user submits a prompt with a request ID", async ({
+  onTestFinished,
+}) => {
+  const { runtime, faux } = await openMain();
+  let release: (() => void) | undefined;
+  const finished = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  faux.setResponses([
+    async () => {
+      await finished;
+      return fauxAssistantMessage("First answer");
+    },
+    fauxAssistantMessage("Response to the steering prompt"),
+  ]);
+  const active = runtime.run("Start chatting");
+  onTestFinished(async () => {
+    release?.();
+    await runtime.close();
+    await active.catch(() => undefined);
+  });
+  await expect.poll(() => runtime.runState()).toEqual({ active: true, queued: 0 });
+  const prompt = "Switch topics";
+  const queued = runtime.run(prompt, { requestId: "steering-prompt" });
+  try {
+    await expect
+      .poll(
+        async () =>
+          (await runtime.harness.snapshot(InboxDoc, runtime.root.id, BACKGROUND_CONTEXT))?.items,
+      )
+      .toMatchObject([{ mode: "steer", content: prompt }]);
+  } finally {
+    release?.();
+    await Promise.all([active, queued]);
+  }
+  await expect(queued).resolves.toMatchObject({
+    status: "done",
+    answer: "Response to the steering prompt",
+  });
+});
+
 it("validates passive delivery and scopes replay keys to the originating project", async ({
   onTestFinished,
 }) => {
@@ -99,8 +142,16 @@ it("validates passive delivery and scopes replay keys to the originating project
       AbortSignal.abort(),
     ),
   ).rejects.toMatchObject({ name: "AbortError" });
-  expect(await runtime.listInbox()).toEqual([first, second]);
+  const question = await runtime.receiveFromProject(projectId, {
+    creationKey: "question",
+    type: "question",
+    title: "Export totals?",
+  });
+  expect(await runtime.listInbox()).toEqual([first, second, question]);
+  expect(await runtime.runState()).toEqual({ active: false, queued: 0 });
+  expect((await runtime.root.context(BACKGROUND_CONTEXT)).messages).toEqual([]);
   expect((await runtime.timeline.page())?.events.map(({ item }) => item.type)).toEqual([
+    "inbox.item",
     "inbox.item",
     "inbox.item",
   ]);

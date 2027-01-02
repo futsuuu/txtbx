@@ -124,7 +124,7 @@ it("acknowledges parallel delegates while both workers run, then delivers ID-onl
   finish[1].resolve();
   await expect
     .poll(backlog)
-    .toMatchObject(notices.map((content) => ({ mode: "followUp", content })));
+    .toMatchObject(notices.map((content) => ({ mode: "followUp", onAbort: "keep", content })));
   const reports = running.map(({ work }) => ({
     work: { id: work.id },
     status: "completed",
@@ -162,6 +162,55 @@ it("acknowledges parallel delegates while both workers run, then delivers ID-onl
     { itemId: second.work.id, report },
   ]);
 });
+
+it.for(["blocked", "failed"] as const)(
+  "steers a busy orchestrator and keeps the notice when a worker reports %s",
+  async (status, { onTestFinished }) => {
+    const rootContinued = latch();
+    const answerRoot = latch();
+    const models = scriptedModels(async ({ messages }) => {
+      const last = messages.at(-1);
+      if (workerPrompt(last)) {
+        await rootContinued.promise;
+        return fauxAssistantMessage(JSON.stringify({ ...report, status }));
+      }
+      if (last?.role === "toolResult" && last.toolName === DELEGATE_WORKER_TOOL) {
+        rootContinued.resolve();
+        await answerRoot.promise;
+        return fauxAssistantMessage("Finished the current step");
+      }
+      if (notice(last)) {
+        return fauxAssistantMessage("Read the worker notice");
+      }
+      return call(DELEGATE_WORKER_TOOL, { objective: "Check the input" });
+    });
+    const runtime = await openTxtbxRuntime({
+      storage: createMemoryStorage(),
+      models,
+      cwd: process.cwd(),
+      orchestratorModel: DEMO_MODEL,
+    });
+    const run = runtime.run("Delegate a check");
+    onTestFinished(async () => {
+      rootContinued.resolve();
+      answerRoot.resolve();
+      await runtime.close();
+      await run.catch(() => undefined);
+    });
+    await expect
+      .poll(async () => (await runtime.harness.snapshot(InboxDoc, runtime.root.id, context))?.items)
+      .toMatchObject([{ mode: "steer", onAbort: "keep" }]);
+    const [work] = Object.values((await runtime.inspect()).ledger.works);
+    expect(work).toMatchObject({ status, report: { status } });
+    answerRoot.resolve();
+    await run;
+    await runtime.waitForIdle();
+    const { messages } = await runtime.root.context(context);
+    expect(messages.flatMap((message) => (notice(message) ? [message.content] : []))).toEqual([
+      noticeText(work.work.id, status),
+    ]);
+  },
+);
 
 it("replays the same delegate tool task after a crash without creating a second background task", async ({
   onTestFinished,
@@ -479,7 +528,7 @@ it("resumes a placed completion notice even when the worker task is already term
   expect(resultValue(messages, LIST_WORKS_TOOL)).toMatchObject([{ work: { id: workId }, report }]);
 });
 
-it.for(["queued", "placed"] as const)(
+it.for(["queued follow-up", "queued steer", "placed"] as const)(
   "resumes a %s inbox delivery notice on reopen without new input",
   async (state, { onTestFinished }) => {
     const path = await testDatabase(onTestFinished);
@@ -493,11 +542,13 @@ it.for(["queued", "placed"] as const)(
       storage: await openNodeSqliteStorage(path),
       models: scriptedModels(() => fauxAssistantMessage("interrupted turn ".repeat(4000)), 300),
     });
-    const input = { type: "notice", title: "Restart me", creationKey: "restart" } as const;
+    const queued = state !== "placed";
+    const type = state === "queued steer" ? "instruction" : "notice";
+    const input = { type, title: "Restart me", creationKey: "restart" } as const;
     let pendingTurn: Promise<unknown> | undefined;
     let item;
     try {
-      if (state === "queued") {
+      if (queued) {
         pendingTurn = original.run("Hold the active turn").catch(() => undefined);
         await expect.poll(() => original.runState()).toEqual({ active: true, queued: 0 });
       }
@@ -509,8 +560,13 @@ it.for(["queued", "placed"] as const)(
         });
       expect(await original.runState()).toEqual({
         active: true,
-        queued: state === "queued" ? 1 : 0,
+        queued: queued ? 1 : 0,
       });
+      if (queued) {
+        expect(
+          (await original.harness.snapshot(InboxDoc, original.root.id, context))?.items,
+        ).toMatchObject([{ mode: state === "queued steer" ? "steer" : "followUp" }]);
+      }
     } finally {
       await original.close();
       await pendingTurn;
@@ -545,6 +601,65 @@ it.for(["queued", "placed"] as const)(
     expect(
       (await reopened.timeline.page())?.events.filter(({ item }) => item.type === "inbox.item"),
     ).toHaveLength(1);
+  },
+);
+
+it.for(["aborted", "turn_limit"] as const)(
+  "leaves a queued steered notice idle on reopen after %s until new input",
+  async (reason, { onTestFinished }) => {
+    const path = await testDatabase(onTestFinished);
+    const options = {
+      cwd: process.cwd(),
+      orchestratorModel: DEMO_MODEL,
+      orchestratorMaxTurns: 1,
+      resume: "on_run" as const,
+    };
+    const finish = latch();
+    const original = await openTxtbxRuntime({
+      ...options,
+      storage: await openNodeSqliteStorage(path),
+      models: scriptedModels(async () => {
+        if (reason === "aborted") {
+          return fauxAssistantMessage("Hold this turn ".repeat(4000));
+        }
+        await finish.promise;
+        return call(LIST_WORKS_TOOL);
+      }, 300),
+    });
+    const turn = original.run("Start a turn");
+    let item;
+    try {
+      await expect.poll(() => original.runState()).toEqual({ active: true, queued: 0 });
+      item = await original.createInboxItem({ type: "instruction", title: "Read on next input" });
+      if (reason === "aborted") {
+        expect(await original.abort()).toEqual({ status: "aborted" });
+      } else {
+        finish.resolve();
+      }
+      await expect(turn).resolves.toMatchObject({ status: "unanswered", reason });
+      expect(await original.runState()).toEqual({ active: false, queued: 1 });
+    } finally {
+      finish.resolve();
+      await original.close();
+      await turn.catch(() => undefined);
+    }
+
+    const reopened = await openTxtbxRuntime({
+      ...options,
+      storage: await openNodeSqliteStorage(path),
+      models: scriptedModels(() => fauxAssistantMessage("Read the notice")),
+    });
+    onTestFinished(() => reopened.close());
+    expect((await reopened.harness.inspect(context)).scheduling).toBe("paused");
+    expect(await reopened.runState()).toEqual({ active: false, queued: 1 });
+    await expect(reopened.run("Resume work")).resolves.toMatchObject({ status: "done" });
+    expect(await reopened.runState()).toEqual({ active: false, queued: 0 });
+    expect((await reopened.root.context(context)).messages).toContainEqual(
+      expect.objectContaining({
+        role: "user",
+        content: `New txtbx inbox item: ${item.id}. Use list_inbox to read it.`,
+      }),
+    );
   },
 );
 

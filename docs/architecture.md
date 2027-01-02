@@ -45,9 +45,10 @@ Runtime paths below are relative to `/projects/<projectId>`.
   without binding the supplied text or admitting a new run. If the original
   text is still in the inbox or transcript, normal retry rules apply.
 - `POST /abort` takes no body. It stops the orchestrator and running works,
-  even between orchestrator turns, and withdraws queued prompts and notices.
-  It returns `200` with `{"status":"aborted"}` after cancellation settles,
-  or `{"status":"idle"}` if nothing was stopped. Stopped works are marked
+  even between orchestrator turns. For queued inputs, see
+  [Delivery and reliability](#delivery-and-reliability). It returns `200` with
+  `{"status":"aborted"}` after cancellation settles, or `{"status":"idle"}` if
+  nothing was stopped. Stopped works are marked
   `failed` with `error: "aborted"`; the timeline records `run.aborted` when
   an active turn or work is stopped. Cancelled `/run` requests return
   `unanswered` with reason `aborted`. Aborted runs and work do not resume.
@@ -166,11 +167,28 @@ and then marks `P2` done. `P1` keeps its own proposal lifecycle.
 ### Delivery and reliability
 
 Creation commits the recipient's record, timeline upsert, and optional creation
-key together. In a project the same transaction admits an ID-only Pi input:
-it wakes an idle orchestrator or queues a follow-up without waiting for the
-model. In main delivery is passive: no Pi input is submitted. The inbox row
-stands in for the project delivery notice in the UI. The txtbx inbox ledger
-is separate from Pi Durable's submission queue.
+key together. In a project the same transaction admits an ID-only Pi input
+without waiting for the model. The inbox row stands in for the project delivery
+notice in the UI. The txtbx inbox ledger is separate from Pi Durable's submission
+queue. Main inbox delivery is passive: it submits no Pi input, and main processes
+incoming questions and notices on a user-driven turn.
+
+An input wakes an idle conversation. During an active run:
+
+| Input                                 | Pi Durable delivery mode |
+| ------------------------------------- | ------------------------ |
+| User prompt to a project or main chat | `steer`                  |
+| Project inbox instruction or question | `steer`                  |
+| Project inbox proposal or notice      | `followUp`               |
+| Blocked or failed worker report       | `steer`                  |
+| Completed worker report               | `followUp`               |
+
+A steer lands at the next boundary without interrupting an in-flight model call;
+two prompts that join the same run can return the same assistant answer. Pi
+delivers follow-ups one at a time at run boundaries. The queue survives restart.
+An abort withdraws queued user prompts but keeps queued project inbox and worker
+notices. Kept inputs wait for new input after an abort, as they do after a failed
+run.
 
 An identical retry with the same creation key returns the current item with
 no extra upsert or wake-up; different content conflicts. Public project
@@ -190,13 +208,9 @@ a retry can reuse it rather than sending again.
 
 ### Inbox limitations
 
-- Main inbox delivery is immediate, but processing waits for a user-driven
-  main-chat turn.
 - Cross-database delivery and source status changes are separate commits.
 - Explicit proposal reports can be omitted or interrupted. The project ledger
   remains authoritative.
-- An abort can withdraw a project wake-up while leaving a valid `open` item.
-  Retrying with the same creation key does not admit another wake-up.
 - Idempotency prevents duplicate delivery for a creation key, not equivalent
   messages that a model independently composes.
 - Inbox lists return all retained items, without retention or pagination.
@@ -272,10 +286,7 @@ Delegation returns `{workId, status: "started"}` and
 records the work as `running`. Workers run independently and may run in
 parallel. A report and its completion notice commit together; the notice
 contains only the work ID and status. Read the report with `list_works`.
-Multiple work and inbox delivery notices can queue during a run. Pi delivers
-queued follow-ups one at a time at run boundaries. The backlog survives restart
-and continues draining; after a failed run it waits for new input.
-The standalone CLI keeps the runtime open for work and its follow-up turns.
+The standalone CLI keeps the runtime open for work and the resulting turns.
 
 A worker is a child conversation with the orchestrator extension removed.
 A fail-closed `beforeTool` guard checks each call against the durable work

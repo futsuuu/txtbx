@@ -18,6 +18,53 @@ import {
   UPDATE_TASK_TOOL,
 } from "../src/index.ts";
 
+it("steers user prompts, instructions, and questions and keeps queued inbox notices on abort", async ({
+  onTestFinished,
+}) => {
+  const { faux, runtime } = await openRuntime(undefined, 300);
+  faux.setResponses([fauxAssistantMessage("Working ".repeat(4000))]);
+  const runs = [runtime.run("Start working")];
+  onTestFinished(async () => {
+    await runtime.close();
+    await Promise.allSettled(runs);
+  });
+  await expect.poll(() => runtime.runState()).toEqual({ active: true, queued: 0 });
+  const prompt = "Change course";
+  runs.push(runtime.run(prompt));
+
+  const cases = [
+    ["instruction", "steer"],
+    ["question", "steer"],
+    ["proposal", "followUp"],
+    ["notice", "followUp"],
+  ] as const;
+  const notices = [];
+  for (const [type, mode] of cases) {
+    const item = await runtime.createInboxItem({ type, title: `A new ${type}` });
+    notices.push({
+      content: `New txtbx inbox item: ${item.id}. Use list_inbox to read it.`,
+      mode,
+      onAbort: "keep",
+    });
+  }
+  const backlog = async () =>
+    (await runtime.harness.snapshot(InboxDoc, runtime.root.id, BACKGROUND_CONTEXT))?.items;
+  const items = await backlog();
+  expect(items?.find((item) => item.mode !== "write" && item.content === prompt)).toMatchObject({
+    mode: "steer",
+  });
+  expect(items?.filter((item) => item.mode !== "write" && item.content !== prompt)).toMatchObject(
+    notices,
+  );
+
+  expect(await runtime.abort()).toEqual({ status: "aborted" });
+  for (const run of await Promise.all(runs)) {
+    expect(run).toMatchObject({ status: "unanswered", reason: "aborted" });
+  }
+  expect(await backlog()).toMatchObject(notices);
+  expect(await runtime.runState()).toEqual({ active: false, queued: 4 });
+});
+
 it("requires a linked task to accept a proposal and supports links in both task tools", async ({
   onTestFinished,
 }) => {
@@ -492,10 +539,11 @@ it("lets a worker with no coding grants send a proposal, then triages it in a fo
   ]);
 });
 
-async function openRuntime(now = () => new Date()) {
+async function openRuntime(now = () => new Date(), tokensPerSecond?: number) {
   const faux = fauxProvider({
     provider: DEMO_MODEL.provider,
     models: [{ id: DEMO_MODEL.modelId, name: "Proposal triage" }],
+    ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
   });
   const workerModel = { provider: "faux-worker", modelId: "test" };
   const worker = fauxProvider({

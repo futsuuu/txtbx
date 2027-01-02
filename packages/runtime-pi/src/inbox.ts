@@ -126,10 +126,12 @@ export async function createInboxItem(
     return { ...existing };
   }
   if (delivery.kind === "project") {
-    // Admit before table writes. A busy root queues the notice without waiting for its turn.
+    // Admit before table writes without waiting for the model. Once the
+    // delivery commits, an abort must not withdraw its queued notice.
     await root.admit(tx, {
       type: "input",
-      whenBusy: "followUp",
+      whenBusy: record.type === "instruction" || record.type === "question" ? "steer" : "followUp",
+      onAbort: "keep",
       content: `${INBOX_ITEM_CREATED_NOTICE}${record.id}. Use list_inbox to read it.`,
       entry: { kind: INBOX_ITEM_CREATED_ENTRY, data: { inboxItemId: record.id } },
     });

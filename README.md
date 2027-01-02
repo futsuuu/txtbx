@@ -100,8 +100,10 @@ The browser suite starts Vite and a local daemon API fixture; it needs no creden
   Use an absolute directory on the daemon host. Invalid or already registered
   roots return `400`.
 - `GET /main/inbox` — list messages delivered to main chat, including the
-  originating project for each item. Main chat processes incoming items on its
-  next user-driven turn.
+  originating project for each item.
+
+See [Delivery and reliability](docs/architecture.md#delivery-and-reliability)
+for how prompts and notices reach the orchestrator.
 
 See [Main chat](docs/architecture.md#main-chat) for the other `/main` endpoints.
 

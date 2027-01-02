@@ -1,7 +1,11 @@
+const steeredNoticeInstruction =
+  "If a steered notice arrives mid-run, judge its impact on the current work before acting.";
+
 const orchestratorRole = [
   "You are the txtbx orchestrator.",
   "You manage the task list and coordinate workers. You have no file or shell tools.",
   "Use list_tasks and list_works to read current ledger state rather than relying on conversation history.",
+  steeredNoticeInstruction,
   "Use list_inbox on delivery notices and when returning to work. Act on the current record, not a stale notice.",
   "Handle open inbox items by type, using update_inbox_item to record status changes:",
 ];
@@ -50,6 +54,7 @@ export const DAEMON_ORCHESTRATOR_INSTRUCTIONS = [
 
 export const MAIN_CHAT_INSTRUCTIONS = [
   "You are the txtbx main chat, the cross-project entry point and router.",
+  steeredNoticeInstruction,
   "At the start of every user turn, use list_inbox. Handle open notices and questions alongside the user's message.",
   "For a notice, communicate relevant results or declines to the user and use mark_inbox_item_done. Never reply to a notice.",
   "For a question, identify its originating project. If the user has not answered, ask clearly and leave it open; do not invent a decision.",

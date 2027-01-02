@@ -403,34 +403,31 @@ describe("txtbx daemon", () => {
     expect(await runtime.runState()).toEqual({ active: false, queued: 1 });
     await close();
 
+    const prompt = "Check the pending proposal";
     const restarted = await openDaemon(
       onTestFinished,
       undefined,
       await openNodeSqliteStorage(database),
       longResponseModels([
         ({ messages }) => {
+          // The new steer and the retained follow-up are placed at the same boundary.
           expect(
-            messages.filter(
-              (message) =>
-                message.role === "user" &&
-                typeof message.content === "string" &&
-                message.content.includes(inboxItemId),
-            ),
-          ).toHaveLength(1);
-          return fauxAssistantMessage("Notice handled after restart");
+            messages
+              .filter(({ role }) => role === "user")
+              .map(({ content }) => content)
+              .slice(-2),
+          ).toEqual([`New txtbx inbox item: ${inboxItemId}. Use list_inbox to read it.`, prompt]);
+          return fauxAssistantMessage("Notice and prompt handled together");
         },
-        fauxAssistantMessage("New prompt handled"),
       ]),
     );
     const retry = await post(restarted.projectUrl, "/inbox", submission);
     expect(parseWire(CreateInboxItemResponseSchema, await retry.json()).id).toBe(inboxItemId);
     expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 1 });
-    const nextRun = await post(restarted.projectUrl, "/run", {
-      prompt: "Check the pending proposal",
-    });
+    const nextRun = await post(restarted.projectUrl, "/run", { prompt });
     expect(parseWire(TxtbxRunResultSchema, await nextRun.json())).toMatchObject({
       status: "done",
-      answer: "New prompt handled",
+      answer: "Notice and prompt handled together",
     });
     expect(await restarted.runtime.runState()).toEqual({ active: false, queued: 0 });
   });

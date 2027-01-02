@@ -17,6 +17,7 @@ import type {
   Conversation,
   EntryId,
   Harness as PiHarness,
+  InputSubmissionDraft,
   Report,
   Storage,
   SubmissionRecord,
@@ -418,10 +419,11 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
     }
     return root.commit(async (tx) => {
       const piInbox = await tx.doc(InboxDoc, root.id);
+      const { run } = await tx.doc(LiveDoc, root.id);
+      // An idle queue left by an abort or failed run needs new input, not recovery.
       if (
-        piInbox.items.some(
-          (item) => item.mode === "followUp" && isBackgroundNotice(item.entry?.kind),
-        )
+        run !== undefined &&
+        piInbox.items.some((item) => item.mode !== "write" && isBackgroundNotice(item.entry?.kind))
       ) {
         return true;
       }
@@ -541,8 +543,15 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
   async function submitRun(prompt: string, requestId: string | undefined) {
     return admit(async () => {
       await configureForInput();
+      // User prompts steer both project and main chat, with or without a retry ID.
+      const input: InputSubmissionDraft = {
+        type: "input",
+        content: prompt,
+        whenBusy: "steer",
+        ...(requestId === undefined ? {} : { requestId }),
+      };
       if (requestId === undefined) {
-        return root.submit({ type: "input", content: prompt }, context);
+        return root.submit(input, context);
       }
       const id = await root.commit(async (tx) => {
         const requests = await tx.doc(RunRequestsDoc, root.id);
@@ -551,7 +560,7 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
           if (requests[key] !== prompt) {
             throw new RunRequestConflictError();
           }
-          return root.admit(tx, { type: "input", content: prompt, requestId });
+          return root.admit(tx, input);
         }
         // Pi already deduplicated by ID before txtbx recorded the prompt. Verify
         // a legacy submission in this transaction before adopting it.
@@ -565,8 +574,7 @@ async function openRuntime(options: TxtbxRuntimeOptions, mainChatProjects?: Main
             throw new RunRequestConflictError();
           }
         }
-        const id =
-          existing?.id ?? (await root.admit(tx, { type: "input", content: prompt, requestId }));
+        const id = existing?.id ?? (await root.admit(tx, input));
         requests[key] = prompt;
         return id;
       }, context);
