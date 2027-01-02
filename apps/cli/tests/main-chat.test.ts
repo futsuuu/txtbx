@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, realpath, rm, symlink, unlink } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  unlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -24,9 +34,15 @@ import {
   openNodeSqliteStorage,
   openTxtbxRuntime,
 } from "@txtbx/runtime-pi";
-import type { Storage, TxtbxConversation, TxtbxRuntime } from "@txtbx/runtime-pi";
+import type { MainChatProjects, Storage, TxtbxConversation, TxtbxRuntime } from "@txtbx/runtime-pi";
 import { expect, it, vi } from "vite-plus/test";
+import type { MockInstance } from "vite-plus/test";
 import { startDaemon } from "../src/daemon.ts";
+
+vi.mock(import("node:fs/promises"), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 it("registers a project and routes a request to its busy orchestrator through main chat", async ({
   onTestFinished,
@@ -344,6 +360,218 @@ it("does not replay an interrupted create_project against a changed symlink", as
   expect(await getJson(`${restarted.daemon.url}/projects`)).toEqual(registered);
 });
 
+it("discards a staged project registration when main chat is aborted before rename", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  let createProject: MockInstance<MainChatProjects["createProject"]> | undefined;
+  const { daemon, main } = await start({
+    configureProjects(projects) {
+      createProject = vi.spyOn(projects, "createProject");
+    },
+  });
+  const root = join(directory, "project");
+  await mkdir(root);
+  const staged = latch();
+  const release = latch();
+  const openFile = vi.mocked(open);
+  const originalOpen = openFile.getMockImplementation();
+  assert(originalOpen !== undefined);
+  onTestFinished(() => {
+    release.resolve();
+    openFile.mockReset();
+  });
+  const stateDirectory = join(directory, "state");
+  const temporaryPath = join(stateDirectory, "projects.json.tmp");
+  openFile.mockImplementation(async (...args) => {
+    const file = await originalOpen(...args);
+    if (args[0] === temporaryPath) {
+      const sync = file.sync.bind(file);
+      vi.spyOn(file, "sync").mockImplementationOnce(async () => {
+        await sync();
+        staged.resolve();
+        await release.promise;
+      });
+    }
+    return file;
+  });
+
+  const mainUrl = `${daemon.url}/main`;
+  main.setResponses([call("create_project", { name: "Aborted project", root })]);
+  const running = run(mainUrl, { prompt: "Register a project" });
+  try {
+    await staged.promise;
+    await abortBeforeRelease(mainUrl, createProject?.mock.lastCall?.[1], release.resolve);
+  } finally {
+    release.resolve();
+  }
+  expect(await running).toMatchObject({ status: "unanswered", reason: "aborted" });
+  expect(await getJson(`${daemon.url}/projects`)).toEqual([]);
+  const stateFiles = await readdir(stateDirectory);
+  expect(stateFiles).not.toContain("projects.json");
+  expect(stateFiles).not.toContain("projects.json.tmp");
+});
+
+it("discards a staged request and its notice when main chat is aborted before commit", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const { daemon, main, getRuntime } = await start();
+  const root = join(directory, "project");
+  await mkdir(root);
+  const { id } = await registerProject(daemon.url, "Project", root);
+  const projectUrl = `${daemon.url}/projects/${id}`;
+  await getJson(`${projectUrl}/snapshot`);
+  const target = getRuntime(id);
+  const createRequest = vi.spyOn(target, "createRequest");
+  const staged = latch();
+  const release = latch();
+  onTestFinished(release.resolve);
+  const admit = target.root.admit.bind(target.root);
+  vi.spyOn(target.root, "admit").mockImplementationOnce(async (tx, input) => {
+    const submission = await admit(tx, input);
+    staged.resolve();
+    await release.promise;
+    return submission;
+  });
+
+  const mainUrl = `${daemon.url}/main`;
+  main.setResponses([call("create_request", { projectId: id, title: "Aborted request" })]);
+  const running = run(mainUrl, { prompt: "Route a request" });
+  try {
+    await staged.promise;
+    await abortBeforeRelease(mainUrl, createRequest.mock.lastCall?.[1]?.signal, release.resolve);
+  } finally {
+    release.resolve();
+  }
+  expect(await running).toMatchObject({ status: "unanswered", reason: "aborted" });
+  await target.waitForIdle();
+  expect(await getJson(`${projectUrl}/requests`)).toEqual([]);
+  expect(await target.runState()).toEqual({ active: false, queued: 0 });
+  expect((await target.timeline.page())?.events).toEqual([]);
+  const { messages } = await target.root.context(BACKGROUND_CONTEXT);
+  expect(messages.filter(({ role }) => role === "user")).toEqual([]);
+});
+
+it("keeps main-chat tool creation keys separate from HTTP request IDs", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const { daemon, main, project, getRuntime } = await start();
+  const root = join(directory, "project");
+  await mkdir(root);
+  const { id } = await registerProject(daemon.url, "Project", root);
+  const projectUrl = `${daemon.url}/projects/${id}`;
+  await getJson(`${projectUrl}/snapshot`);
+  const target = getRuntime(id);
+  const createRequest = vi.spyOn(target, "createRequest");
+  project.setResponses([
+    fauxAssistantMessage("First notice"),
+    fauxAssistantMessage("Second notice"),
+  ]);
+  main.setResponses([
+    call("create_request", { projectId: id, title: "From main chat" }),
+    (transcript) => {
+      expect(JSON.parse(resultText(transcript, "create_request"))).toMatchObject({
+        title: "From main chat",
+      });
+      return fauxAssistantMessage("Routed");
+    },
+  ]);
+  expect(await run(`${daemon.url}/main`, { prompt: "Route a request" })).toMatchObject({
+    status: "done",
+    answer: "Routed",
+  });
+  const [routed] = await target.listRequests();
+  const requestId = createRequest.mock.calls[0]?.[0].requestId;
+  assert(requestId !== undefined, "main chat did not supply a creation key");
+
+  const input = { title: "From HTTP", requestId };
+  const url = `${projectUrl}/requests`;
+  const response = await post(url, input);
+  expect(response.status).toBe(201);
+  const direct = parseWire(RequestRecordSchema, await response.json());
+  expect(direct).toMatchObject({ title: input.title });
+  expect(direct.id).not.toBe(routed.id);
+  const retry = await post(url, input);
+  expect(retry.status).toBe(201);
+  expect(await retry.json()).toEqual(direct);
+  await target.waitForIdle();
+  expect(await getJson(url)).toEqual([routed, direct]);
+  const { messages } = await target.root.context(BACKGROUND_CONTEXT);
+  expect(messages.filter(({ role }) => role === "user")).toMatchObject(
+    [routed, direct].map(({ id }) => ({
+      content: `New txtbx request: ${id}. Use list_requests to read it.`,
+    })),
+  );
+});
+
+it("closes a project opened by a main-chat tool while daemon shutdown drains it", async ({
+  onTestFinished,
+}) => {
+  const { directory, start } = await mainChatFixture(onTestFinished);
+  const lookup = latch();
+  const release = latch();
+  let closeProject: MockInstance<TxtbxRuntime["close"]> | undefined;
+  const { daemon, main, getMain, getRuntime } = await start({
+    configureProjects(projects) {
+      const list = projects.listRequests;
+      vi.spyOn(projects, "listRequests").mockImplementationOnce(async (id) => {
+        lookup.resolve();
+        await release.promise;
+        const requests = await list(id);
+        closeProject = vi.spyOn(getRuntime(id), "close");
+        return requests;
+      });
+    },
+  });
+  const root = join(directory, "project");
+  await mkdir(root);
+  const { id } = await registerProject(daemon.url, "Project", root);
+  onTestFinished(async () => {
+    release.resolve();
+    if (closeProject?.mock.calls.length === 0) {
+      await getRuntime(id).close();
+    }
+  });
+  await getJson(`${daemon.url}/main/snapshot`);
+  const runtime = getMain();
+  const closeMain = runtime.close.bind(runtime);
+  vi.spyOn(runtime, "close").mockImplementationOnce(() => {
+    const closed = closeMain();
+    // Only now let the in-flight tool's lookup add a project to the daemon's map.
+    release.resolve();
+    return closed;
+  });
+
+  main.setResponses([call("list_requests", { projectId: id })]);
+  // Run directly so the test exercises runtime ordering, not the HTTP drain timer.
+  const running = runtime.run("Read the project requests").catch((error: unknown) => error);
+  await lookup.promise;
+  await daemon.close();
+  expect(await running).toMatchObject({ message: "Harness is closed" });
+  assert(closeProject !== undefined, "main chat did not open the project during shutdown");
+  expect(closeProject).toHaveBeenCalledOnce();
+  expect(await getRuntime(id).harness.closed).toEqual({ kind: "closed" });
+});
+
+async function abortBeforeRelease(
+  mainUrl: string,
+  signal: AbortSignal | undefined,
+  release: () => void,
+) {
+  assert(signal !== undefined, "main chat did not forward the tool's abort signal");
+  expect(signal.aborted).toBe(false);
+  const aborted = latch();
+  signal.addEventListener("abort", aborted.resolve, { once: true });
+  const pending = post(`${mainUrl}/abort`, {});
+  await aborted.promise;
+  release();
+  const response = await pending;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status: "aborted" });
+}
+
 async function interruptToolResults(databasePath: string) {
   const storage = await openNodeSqliteStorage(databasePath);
   const commit = storage.commit.bind(storage);
@@ -373,6 +601,7 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
       tokensPerSecond?: number;
       beforeListen?: (main: ReturnType<typeof fauxProvider>) => void;
       openMainStorage?: (databasePath: string) => Promise<Storage>;
+      configureProjects?: (projects: MainChatProjects) => void;
     } = {},
   ) {
     const main = fauxProvider({
@@ -410,6 +639,7 @@ async function mainChatFixture(onFinish: (cleanup: () => Promise<void>) => void)
         return runtime;
       },
       async openMainChat(databasePath, projects) {
+        options.configureProjects?.(projects);
         mainRuntime = await openMainChatRuntime(
           {
             storage: await (options.openMainStorage ?? openNodeSqliteStorage)(databasePath),
