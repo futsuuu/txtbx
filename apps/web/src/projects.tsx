@@ -1,22 +1,17 @@
+import { useNavigate } from "@solidjs/router";
 import { ListProjectsResponseSchema, ProjectRecordSchema } from "@txtbx/protocol";
 import type { ProjectRecord } from "@txtbx/protocol";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { errorMessage, post, readResponse } from "./api.ts";
 
-const SELECTION_KEY = "txtbx.project";
-
-function savedSelection(): string | null {
-  try {
-    return localStorage.getItem(SELECTION_KEY);
-  } catch {
-    return null;
-  }
+export function projectHref(projectId: string): string {
+  return `/projects/${encodeURIComponent(projectId)}`;
 }
 
-export function ProjectPicker(props: { selectProject: (projectId: string | undefined) => void }) {
+export function Projects() {
+  const navigate = useNavigate();
   const lifetime = new AbortController();
   const [projects, setProjects] = createSignal<ReadonlyArray<ProjectRecord>>();
-  const [selectedId, setSelectedId] = createSignal<string>();
   const [name, setName] = createSignal("");
   const [root, setRoot] = createSignal("");
   const [loading, setLoading] = createSignal(false);
@@ -40,13 +35,9 @@ export function ProjectPicker(props: { selectProject: (projectId: string | undef
     try {
       const response = await fetch("/api/projects", { signal, cache: "no-store" });
       const records = await readResponse(response, ListProjectsResponseSchema);
-      if (signal.aborted) {
-        return;
+      if (!signal.aborted) {
+        setProjects(records);
       }
-      setProjects(records);
-      const preferredId = selectedId() ?? savedSelection();
-      const project = records.find(({ id }) => id === preferredId) ?? records[0];
-      select(project?.id);
     } catch (error_) {
       if (!signal.aborted) {
         setError(errorMessage(error_));
@@ -58,22 +49,8 @@ export function ProjectPicker(props: { selectProject: (projectId: string | undef
     }
   }
 
-  function select(projectId: string | undefined) {
-    setSelectedId(projectId);
-    props.selectProject(projectId);
-    if (projectId === undefined) {
-      return;
-    }
-    try {
-      localStorage.setItem(SELECTION_KEY, projectId);
-    } catch {
-      // Storage can be blocked by browser settings. Selection still works.
-    }
-  }
-
   async function createProject() {
-    const existing = projects();
-    if (existing === undefined || !canCreate()) {
+    if (!canCreate()) {
       return;
     }
     setCreating(true);
@@ -83,24 +60,28 @@ export function ProjectPicker(props: { selectProject: (projectId: string | undef
         name: name().trim(),
         root: root(),
       });
-      setProjects([...existing, project]);
-      select(project.id);
-      setName("");
-      setRoot("");
+      if (!lifetime.signal.aborted) {
+        navigate(projectHref(project.id));
+      }
     } catch (error_) {
-      setError(errorMessage(error_));
+      if (!lifetime.signal.aborted) {
+        setError(errorMessage(error_));
+      }
     } finally {
-      setCreating(false);
+      if (!lifetime.signal.aborted) {
+        setCreating(false);
+      }
     }
   }
 
   return (
-    <section class="projects" aria-label="Projects">
+    <section class="projects" aria-labelledby="projects-heading">
+      <h2 id="projects-heading">Projects</h2>
       <Show
         when={projects()}
         fallback={
           <Show when={!error()}>
-            <p>Loading projects…</p>
+            <p role="status">Loading projects…</p>
           </Show>
         }
       >
@@ -109,16 +90,15 @@ export function ProjectPicker(props: { selectProject: (projectId: string | undef
             when={records().length > 0}
             fallback={<p>No projects. Create one to get started.</p>}
           >
-            <label for="project-selection">Project</label>{" "}
-            <select id="project-selection" onChange={(event) => select(event.currentTarget.value)}>
+            <ul>
               <For each={records()} keyed>
                 {(project) => (
-                  <option value={project.id} selected={project.id === selectedId()}>
-                    {project.name} — {project.root}
-                  </option>
+                  <li>
+                    <a href={projectHref(project.id)}>{project.name}</a> — {project.root}
+                  </li>
                 )}
               </For>
-            </select>
+            </ul>
           </Show>
         )}
       </Show>

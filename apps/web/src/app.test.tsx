@@ -54,11 +54,6 @@ const timeline = (events: Array<unknown>) => ({ events, nextBefore: null, hasMor
 beforeEach(() => {
   Source.connections = [];
   vi.stubGlobal("EventSource", Source);
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.resolve(Response.json([firstProject]))),
-  );
-  localStorage.clear();
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -136,7 +131,6 @@ test("lists requests from the ledger, submits a request, and upserts live triage
   const created: RequestRecord = { ...stored, id: "new-request", title: "New request" };
   const fetch = vi
     .fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(Response.json([firstProject]))
     .mockResolvedValueOnce(Response.json(created, { status: 201 }));
   vi.stubGlobal("fetch", fetch);
   const container = await mountWorkspace();
@@ -161,13 +155,12 @@ test("lists requests from the ledger, submits a request, and upserts live triage
   button(section, "Add request").click();
   await vi.waitFor(() => expect(title.value).toBe(""));
   expect(description.value).toBe("");
-  expect(fetch).toHaveBeenCalledTimes(2);
-  expect(fetch).toHaveBeenLastCalledWith(`/api${projectPath}/requests`, {
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(`/api${projectPath}/requests`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: expect.any(String),
   });
-  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
     title: "New request",
     description: "Missing export button",
     requestId: expect.any(String),
@@ -334,10 +327,6 @@ test("keeps the worker feed mounted through an orchestrator reset and restores o
 });
 
 test("switches projects without carrying over worker streams, ledger records, or a prompt draft", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.resolve(Response.json([firstProject, secondProject]))),
-  );
   const container = await mountWorkspace();
   const [first] = Source.connections;
   const task: TaskRecord = {
@@ -377,10 +366,9 @@ test("switches projects without carrying over worker streams, ledger records, or
   flush();
   const worker = Source.connections[1];
 
-  const picker = container.querySelector("select")!;
-  picker.value = secondProject.id;
-  picker.dispatchEvent(new Event("change", { bubbles: true }));
-  flush();
+  history.pushState(null, "", `/projects/${secondProject.id}`);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  await waitForStreams(3);
   expect(first.closed).toBe(true);
   expect(worker.closed).toBe(true);
   expect(Source.connections[2]?.url).toBe(`/api/projects/${secondProject.id}/events`);
@@ -388,29 +376,22 @@ test("switches projects without carrying over worker streams, ledger records, or
   expect(container.textContent).not.toContain(task.title);
   expect(container.textContent).not.toContain(request.title);
   expect(container.querySelector('[aria-label="Worker timeline"]')).toBeNull();
-  await mountWorkspace(4);
-  expect(Source.connections[3]?.url).toBe(`/api/projects/${secondProject.id}/events`);
 });
 
-test("selects projects even when browser storage is unavailable", async () => {
-  const error = new DOMException("Storage is disabled", "SecurityError");
-  const unavailable = () => {
-    throw error;
-  };
-  vi.stubGlobal("localStorage", { getItem: unavailable, setItem: unavailable });
-  const container = await mountWorkspace();
-  expect(container.querySelector("select")?.value).toBe(firstProject.id);
-  expect(container.querySelector('[role="alert"]')).toBeNull();
-  expect(Source.connections[0]?.url).toBe(`/api${projectPath}/events`);
+test("renders the fallback for unmatched URLs without opening a stream", () => {
+  const container = mountAt("/projects/unknown/extra");
+  expect(container.querySelector("h2")?.textContent).toContain("404");
+  expect(container.querySelector("nav a[href='/projects']")).not.toBeNull();
+  expect(Source.connections).toHaveLength(0);
 });
 
-test("creates and selects a project from an empty registry", async () => {
+test("creates and opens a project from an empty registry", async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json(firstProject, { status: 201 }));
   vi.stubGlobal("fetch", fetch);
-  const container = mount(() => <App />);
+  const container = mountAt("/projects");
   await vi.waitFor(() => {
     flush();
     expect(container.textContent).toContain("No projects");
@@ -426,31 +407,30 @@ test("creates and selects a project from an empty registry", async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: firstProject.name, root: firstProject.root }),
   });
-  expect(container.querySelector("select")?.value).toBe(firstProject.id);
+  expect(location.pathname).toBe(projectPath);
   expect(Source.connections[0]?.url).toBe(`/api${projectPath}/events`);
 });
 
-test("refreshes to show externally registered projects without switching the open project", async () => {
+test("refreshes to show externally registered projects and opens a project link", async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json([firstProject]))
     .mockResolvedValueOnce(Response.json([secondProject, firstProject]));
   vi.stubGlobal("fetch", fetch);
-  const container = await mountWorkspace();
-  const picker = container.querySelector("select")!;
-  expect(picker.options).toHaveLength(1);
+  const container = mountAt("/projects");
+  const links = () => [...container.querySelectorAll<HTMLAnchorElement>(".projects li a")];
+  await vi.waitFor(() => expect(links().map(({ textContent }) => textContent)).toEqual(["First"]));
 
   button(container, "Refresh projects").click();
-  await vi.waitFor(() => {
-    flush();
-    expect([...picker.options].map(({ value }) => value)).toEqual([
-      secondProject.id,
-      firstProject.id,
-    ]);
-  });
-  expect(picker.value).toBe(firstProject.id);
-  expect(Source.connections).toHaveLength(1);
-  expect(Source.connections[0].closed).toBe(false);
+  await vi.waitFor(() =>
+    expect(links().map(({ textContent }) => textContent)).toEqual(["Second", "First"]),
+  );
+  expect(location.pathname).toBe("/projects");
+  expect(Source.connections).toHaveLength(0);
+  links()[0].click();
+  await waitForStreams(1);
+  expect(location.pathname).toBe(`/projects/${secondProject.id}`);
+  expect(Source.connections[0]?.url).toBe(`/api/projects/${secondProject.id}/events`);
 });
 
 test("retries loading projects after an initial failure and enables creation", async () => {
@@ -459,7 +439,7 @@ test("retries loading projects after an initial failure and enables creation", a
     .mockResolvedValueOnce(Response.json({ error: "Daemon unavailable" }, { status: 503 }))
     .mockResolvedValueOnce(Response.json([]));
   vi.stubGlobal("fetch", fetch);
-  const container = mount(() => <App />);
+  const container = mountAt("/projects");
   const [name, root] = container.querySelectorAll("input");
   enterValue(name, firstProject.name);
   enterValue(root, firstProject.root);
@@ -477,9 +457,14 @@ test("retries loading projects after an initial failure and enables creation", a
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 
-async function mountWorkspace(streamCount = 1) {
-  const container = mount(() => <App />);
-  await waitForStreams(streamCount);
+function mountAt(path: string) {
+  history.replaceState(null, "", path);
+  return mount(() => <App />);
+}
+
+async function mountWorkspace() {
+  const container = mountAt(projectPath);
+  await waitForStreams(1);
   return container;
 }
 

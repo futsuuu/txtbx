@@ -28,6 +28,8 @@ test("the browser blocks cross-origin reads of proxied snapshot and SSE response
 
 test("preserves POST authority and resumes native SSE from the last applied cursor", async () => {
   mount(() => <App />);
+  await page.getByRole("link", { name: "Projects" }).click();
+  await page.getByRole("link", { name: "First" }).click();
   await expect
     .element(page.getByText("Incompatible timeline data", { exact: false }))
     .toBeVisible();

@@ -1,87 +1,56 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import { Composer } from "./composer.tsx";
-import { FeedControls, PartialMessage } from "./feed-controls.tsx";
-import { ProjectPicker } from "./project-picker.tsx";
-import { RequestPanel } from "./request-panel.tsx";
-import { RootItem } from "./root-item.tsx";
-import { TaskPanel } from "./task-panel.tsx";
-import { isRunning } from "./timeline-state.ts";
-import { rootSchemas, useTimeline } from "./timeline-stream.ts";
-import { WorkerPanel } from "./worker-panel.tsx";
+import { createRouter, useLocation, useMatch } from "@solidjs/router";
+import type { JSX } from "@solidjs/web";
+import { Project } from "./project.tsx";
+import { Projects } from "./projects.tsx";
+
+const Router = createRouter({
+  routes: [
+    { path: "/", component: Main },
+    { path: "/projects", component: Projects },
+    { path: "/projects/:projectId", component: Project },
+    { path: "/settings", component: Settings },
+    { path: "/*rest", component: NotFound },
+  ],
+});
 
 export function App() {
-  const [projectId, selectProject] = createSignal<string>();
+  return <Router>{(props) => <Shell>{props.children}</Shell>}</Router>;
+}
+
+function Shell(props: { children: JSX.Element }) {
+  const location = useLocation();
+  const pathname = () => location.pathname.replace(/\/+$/, "") || "/";
+  const project = useMatch(() => "/projects/:projectId");
   return (
     <main>
       <h1>txtbx</h1>
-      <ProjectPicker selectProject={selectProject} />
-      <Show when={projectId()} keyed>
-        {(id) => <ProjectWorkspace projectPath={`/projects/${encodeURIComponent(id)}`} />}
-      </Show>
+      <nav class="actions" aria-label="Primary">
+        <a href="/" aria-current={pathname() === "/" ? "page" : undefined}>
+          Main
+        </a>
+        <a
+          href="/projects"
+          aria-current={pathname() === "/projects" ? "page" : project() ? "location" : undefined}
+        >
+          Projects
+        </a>
+        <a href="/settings" aria-current={pathname() === "/settings" ? "page" : undefined}>
+          Settings
+        </a>
+      </nav>
+      {props.children}
     </main>
   );
 }
 
-function ProjectWorkspace(props: { projectPath: string }) {
-  const projectPath = props.projectPath;
-  const feed = useTimeline(projectPath, rootSchemas);
-  const running = createMemo(() => isRunning(feed.state().runState));
-  const workRunning = createMemo(() =>
-    [...feed.state().works.values()].some(({ status }) => status === "running"),
-  );
-  const requests = createMemo(() => feed.state().requests);
-  const tasks = createMemo(() => feed.state().tasks);
-  const [selectedWorkId, selectWork] = createSignal<string>();
-  const workRecord = createMemo(() => {
-    const workId = selectedWorkId();
-    return workId === undefined ? undefined : feed.state().works.get(workId);
-  });
+function Main() {
+  return <h2>Main chat</h2>;
+}
 
-  return (
-    <>
-      <RequestPanel
-        projectPath={projectPath}
-        requests={requests()}
-        tasks={tasks()}
-        connected={feed.connected()}
-        hidden={selectedWorkId() !== undefined}
-      />
-      <TaskPanel tasks={tasks()} hidden={selectedWorkId() !== undefined} />
-      <section aria-label="Orchestrator timeline" hidden={selectedWorkId() !== undefined}>
-        <FeedControls feed={feed} />
-        <ol class="timeline">
-          <For each={feed.items()} keyed>
-            {(item) => (
-              <li>
-                <RootItem
-                  projectPath={projectPath}
-                  item={item}
-                  openWork={selectWork}
-                  approvals={feed.state().approvals}
-                />
-              </li>
-            )}
-          </For>
-          <PartialMessage text={feed.state().partial?.text} />
-        </ol>
-      </section>
-      <Show when={selectedWorkId()} keyed>
-        {(workId) => (
-          <WorkerPanel
-            projectPath={projectPath}
-            workId={workId}
-            workRecord={workRecord()}
-            close={() => selectWork(undefined)}
-          />
-        )}
-      </Show>
-      <Composer
-        projectPath={projectPath}
-        showPrompt={selectedWorkId() === undefined}
-        connected={feed.connected() && feed.state().runState !== null}
-        running={running()}
-        workRunning={workRunning()}
-      />
-    </>
-  );
+function Settings() {
+  return <h2>Settings</h2>;
+}
+
+function NotFound() {
+  return <h2>404 — Page not found</h2>;
 }
